@@ -336,7 +336,7 @@ function renderHistory(d) {
       `Small sample: only ${n} closed trade${n === 1 ? "" : "s"} passed the cost filter` +
       (isNum(st.candidate_buys) ? ` out of ${st.candidate_buys} BUY entries` : "") +
       (skipped ? ` (${skipped} skipped)` : "") +
-      `. Below ${Number(st.min_trades) || 10} trades the win rate and the averages say little. Do not read a pattern into them.`;
+      `. Below ${st.min_trades} trades the win rate and the averages say little. Do not read a pattern into them.`;
     warn.classList.remove("hidden");
   } else {
     warn.classList.add("hidden");

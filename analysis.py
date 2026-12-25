@@ -168,7 +168,7 @@ def _fetch_yahoo(symbol: str, interval: str, rng: str) -> dict:
     raise FetchError(f"Could not load data from Yahoo Finance for {symbol} ({interval}). {last_err or ''}".strip())
 
 
-def _clean_bars(result: dict, intraday: bool) -> tuple[pd.DataFrame, dict]:
+def _clean_bars(result: dict) -> tuple[pd.DataFrame, dict]:
     meta = result.get("meta") or {}
     stamps = result.get("timestamp") or []
     quote = (result.get("indicators", {}).get("quote") or [{}])[0]
@@ -531,9 +531,8 @@ def build_signal(
         target = min(round_level(entry - TARGET_ATR * atr, kind, "down"), entry - step)
         side = "exit"
     else:
-        # BUY plan, and the reference plan for WAIT. Round outward so tick size never shrinks the plan.
-        stop = min(round_level(entry - STOP_ATR * atr, kind, "down"), entry - step)
-        target = max(round_level(entry + TARGET_ATR * atr, kind, "up"), entry + step)
+        # BUY plan, and the reference plan for WAIT. Same levels as the history trades.
+        stop, target = entry_levels(entry, atr, kind)
         side = "buy" if label == "BUY" else "wait"
 
     risk = abs(entry - stop)
@@ -693,7 +692,7 @@ def simulate_trades(
     # whole column into a numpy array costs about 8 ms per call on 3,700 bars.
     times = df["time"].array
     n = len(df)
-    trades: list[tuple] = []  # compact rows, with bar numbers instead of time strings
+    trades: list[Trade] = []  # bar numbers, not time strings: rows are built at the end
     skipped_n = 0  # BUY entries the cost filter removed, counted only while flat
     busy_until = -1  # last bar of a trade or of a counted lost trade
     i = 0
@@ -716,9 +715,7 @@ def simulate_trades(
         atr = float(atrs[i]) if np.isfinite(atrs[i]) else 0.0
         stop, target = entry_levels(entry, atr, kind)
         exit_i, exit_price, result = find_exit(highs, lows, closes, i, stop, target, horizon)
-        if exit_i is None:
-            result = "Open"
-        else:
+        if exit_i is not None:
             busy_until = max(busy_until, exit_i)
 
         pct = (exit_price - entry) / entry * 100.0
@@ -730,12 +727,12 @@ def simulate_trades(
 
         if result == "Open":
             res_kind = "open"
-        elif result == "Target hit":
-            res_kind = "win" if net_pct > 0 else ("loss" if net_pct < 0 else "flat")
-        elif result == "Stop hit":
-            res_kind = "win" if net_pct > 0 else ("loss" if net_pct < 0 else "flat")
+        elif net_pct > 0:
+            res_kind = "win"
+        elif net_pct < 0:
+            res_kind = "loss"
         else:
-            res_kind = "win" if net_pct > 0 else ("loss" if net_pct < 0 else "flat")
+            res_kind = "flat"
 
         trades.append(Trade(
             i, exit_i, float(exit_price), entry, stop, target, result, res_kind,
@@ -754,6 +751,7 @@ def simulate_trades(
     net = [t.net_pct for t in closed]
     gross = [t.gross_pct for t in closed]
     costs = [t.cost_pct for t in closed]
+    spread_pcts = [t.spread_pts / t.entry * 100.0 for t in trades]
     gross_wins = sum(1 for t in closed if t.gross_pct > 0)
     flipped = sum(1 for t in closed if t.gross_pct > 0 and t.net_pct <= 0)
     stats = {
@@ -773,7 +771,7 @@ def simulate_trades(
         "slip_pct": round(slip_pct, 3),
         "fee_cost_pct": round(2.0 * fee_pct, 3),
         "slip_cost_pct": round(2.0 * slip_pct, 3),
-        "spread_cost_pct": round(sum((t.spread_pts / t.entry * 100.0) for t in trades if t.entry), 3) / len(trades) if trades else None,
+        "spread_cost_pct": round(sum(spread_pcts) / len(spread_pcts), 3) if spread_pcts else None,
         "total_net_pct": round(sum(net), 1) if net else None,
         "blocked_by_cost": int(skipped_n),
         "filtered_buys": len(trades),
@@ -916,21 +914,21 @@ def factor_test(df: pd.DataFrame, kind: str, horizon: int, intraday: bool, fee_p
 
     scored = [r for r in rows if r["avg_net_pct"] is not None]
     best = max(scored, key=lambda r: r["avg_net_pct"]) if scored else None
-    base = rows[0]
+    base_net = rows[0]["avg_net_pct"]
     improved = [r["name"] for r in rows[1:] if best and r["avg_net_pct"] is not None
-                and base["avg_net_pct"] is not None and r["avg_net_pct"] > base["avg_net_pct"]]
+                and base_net is not None and r["avg_net_pct"] > base_net]
     for r in rows:
-        r["best"] = bool(best and r["id"] == best["id"])
+        r["best"] = r is best
 
     if best is None:
         verdict = "No closed trades yet on the loaded bars, so the factor test has no result."
         beats = False
     elif best["avg_net_pct"] > 0:
         beats = True
+        extra = "" if best["id"] == "base" else " It also scored higher than the base score."
         verdict = (
             f"One rule beat costs: {best['name']}. Average net {best['avg_net_pct']:+.2f}% per trade "
-            f"over {best['trades']} closed trades, after {best['avg_cost_pct']:.2f}% average cost. "
-            + (f"It also scored higher than the base score." if best["id"] != "base" else "")
+            f"over {best['trades']} closed trades, after {best['avg_cost_pct']:.2f}% average cost.{extra}"
         )
     else:
         beats = False
@@ -961,7 +959,7 @@ def load_frame(symbol: str, tf: dict) -> tuple[pd.DataFrame, dict]:
         if hit and now - hit[0] < _CACHE_TTL:
             return hit[1], hit[2]
     result = _fetch_yahoo(symbol, tf["interval"], tf["range"])
-    df, info = _clean_bars(result, tf["interval"] != "1d")
+    df, info = _clean_bars(result)
     df = add_indicators(df)
     df = add_score(df)
     with _LOCK:
@@ -1123,7 +1121,7 @@ def analyze(ticker_id: str, tf_id: str, fee_pct=None, slip_pct=None, light: bool
             "meta": meta,
             "signal": {"label": signal["label"], "score": signal["score"], "entry": signal["entry"]},
             "values": {"close": values["close"]},
-                    "history": None,
+            "history": None,
         "factors": None,
         "chart": None,
     }
