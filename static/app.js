@@ -257,6 +257,11 @@ function renderSignal(d) {
   $("#score-text").textContent = `Score ${s.score > 0 ? "+" : ""}${s.score} of ±${s.max_score}`;
   $("#score-sub").textContent = `BUY at +${s.buy_at} or more · SELL (exit) at ${s.sell_at} or less · WAIT in between`;
   $("#signal-summary").textContent = s.summary;
+  const fl = $("#signal-filter");
+  if (fl) {
+    fl.textContent = s.filter_note || "";
+    fl.classList.toggle("hidden", !s.filter_note);
+  }
 
   $("#lv-entry").textContent = priceText(s.entry, k);
   $("#lv-stop").textContent = priceText(s.stop, k);
@@ -302,7 +307,7 @@ function renderValues(d) {
 function renderHistory(d) {
   const h = d.history, st = h.stats, k = d.meta.kind;
   $("#history-sub").textContent =
-    `Spot is long only: each change to BUY opens one spot trade, which ends at target, stop, or after ${st.horizon_bars} bars. SELL signals are exits for shares you hold and are not counted as trades. Signals do not overlap. Costs are taken out of every trade (net).`;
+    `Spot is long only: each change to BUY opens one spot trade, which ends at target, stop, or after ${st.horizon_bars} bars. SELL signals are exits for shares you hold and are not counted as trades. Signals do not overlap. Costs are taken out of every trade (net). A BUY is skipped when its 2×ATR target is smaller than twice the round-trip cost.`;
 
   const spreadPct = isNum(st.spread_cost_pct) ? st.spread_cost_pct : 0;
   const perTrade = isNum(st.avg_cost_pct) ? st.avg_cost_pct
@@ -321,7 +326,22 @@ function renderHistory(d) {
     ["Best net trade", fmtPct(st.best_pct), toneOf(st.best_pct)],
     ["Worst net trade", fmtPct(st.worst_pct), toneOf(st.worst_pct)],
     ["Wins turned to loss by cost", String(st.flipped_by_cost), ""],
+    ["BUYs skipped by cost filter", String(st.blocked_by_cost ?? 0), ""],
   ];
+  const warn = $("#history-warn");
+  if (st.few_trades) {
+    const n = Number(st.closed) || 0;
+    const skipped = Number(st.blocked_by_cost) || 0;
+    warn.textContent =
+      `Small sample: only ${n} closed trade${n === 1 ? "" : "s"} passed the cost filter` +
+      (isNum(st.candidate_buys) ? ` out of ${st.candidate_buys} BUY entries` : "") +
+      (skipped ? ` (${skipped} skipped)` : "") +
+      `. Below ${Number(st.min_trades) || 10} trades the win rate and the averages say little. Do not read a pattern into them.`;
+    warn.classList.remove("hidden");
+  } else {
+    warn.classList.add("hidden");
+    warn.textContent = "";
+  }
   $("#history-stats").innerHTML = statRows
     .map(([a, b, cls]) => `<div class="stat"><span>${esc(a)}</span><b class="${cls}">${esc(b)}</b></div>`)
     .join("");

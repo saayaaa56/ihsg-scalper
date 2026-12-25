@@ -30,6 +30,8 @@ STOP_ATR = 1.2      # stop loss = 1.2 x ATR away from entry
 TARGET_ATR = 2.0    # target = 2.0 x ATR away from entry
 CHART_BARS = 240    # bars sent to the browser for the chart
 MAX_HISTORY_ROWS = 12
+# Below this many closed trades the win rate and the averages say little.
+MIN_TRADES_FOR_WIN_RATE = 10
 
 # Trading cost settings for the signal history (all in percent, per side unless noted)
 DEFAULT_FEE_PCT = 0.20   # broker fee, one side (buy or sell); a round trip pays it twice
@@ -320,6 +322,22 @@ def clamp_cost(value, default: float) -> float:
     return max(0.0, min(MAX_COST_PCT, v))
 
 
+def cost_pct_at(price: float, kind: str, fee_pct: float, slip_pct: float) -> float:
+    """Round-trip cost in percent: fee and slippage on both sides, plus one full spread."""
+    if not price:
+        return 0.0
+    return 2.0 * fee_pct + 2.0 * slip_pct + spread_cost(price, kind) / price * 100.0
+
+
+def cost_ok_mask(df: pd.DataFrame, kind: str, fee_pct: float, slip_pct: float):
+    """True on bars where the 2 x ATR target is at least twice the round-trip cost."""
+    close = df["close"].to_numpy(float)
+    atr = df["atr"].to_numpy(float)
+    target_pct = np.where(close > 0, TARGET_ATR * atr / close * 100.0, 0.0)
+    cost_pct = np.array([cost_pct_at(float(c), kind, fee_pct, slip_pct) for c in close])
+    return np.isfinite(target_pct) & (target_pct >= 2.0 * cost_pct)
+
+
 def spread_cost(price: float, kind: str) -> float:
     """Bid/ask spread cost in price points for one round trip.
 
@@ -481,12 +499,18 @@ def build_reasons(last: pd.Series, has_volume: bool) -> list[dict]:
 # Signal + spot plan
 # ---------------------------------------------------------------------------
 
-def build_signal(df: pd.DataFrame, li: int, tinfo: dict, tf: dict, intraday: bool, has_volume: bool) -> dict:
+def build_signal(
+    df: pd.DataFrame, li: int, tinfo: dict, tf: dict, intraday: bool, has_volume: bool,
+    fee_pct: float = DEFAULT_FEE_PCT, slip_pct: float = DEFAULT_SLIP_PCT,
+) -> dict:
     """Build the BUY / SELL / WAIT signal and a spot-only plan.
 
     Spot means you buy with your own cash, hold the shares, then sell them. There is
     no leverage and no short selling. A SELL label is an exit signal for shares you
     already hold: sell near the entry price, with the expected downside as the target.
+
+    A BUY becomes WAIT when the 2 x ATR target is smaller than twice the round-trip
+    cost. Such a trade loses money even when the target is hit.
     """
     last = df.iloc[li]
     kind = tinfo["kind"]
@@ -513,6 +537,11 @@ def build_signal(df: pd.DataFrame, li: int, tinfo: dict, tf: dict, intraday: boo
 
     risk = abs(entry - stop)
     reward = abs(target - entry)
+    cost_pct = cost_pct_at(close, kind, fee_pct, slip_pct)
+    target_pct = reward / entry * 100.0 if entry else 0.0
+    cost_blocked = label == "BUY" and target_pct < 2.0 * cost_pct
+    if cost_blocked:
+        label, side = "WAIT", "wait"
     row = last.copy()
     row["macd_hist_prev"] = float(df["macd_hist"].iloc[li - 1]) if li > 0 else float(last["macd_hist"])
     if not math.isfinite(float(row["macd_hist_prev"])):
@@ -521,7 +550,20 @@ def build_signal(df: pd.DataFrame, li: int, tinfo: dict, tf: dict, intraday: boo
     n_bull = sum(1 for r in reasons if r["points"] > 0)
     n_bear = sum(1 for r in reasons if r["points"] < 0)
 
-    if label == "BUY":
+    filter_note = None
+    if cost_blocked:
+        summary = f"The score says BUY, but the target is too small to pay for the trade on {tf['long']} bars."
+        filter_note = (
+            f"Cost filter: the score says BUY, but the target is {target_pct:.2f}% above the entry "
+            f"and one round trip costs {cost_pct:.2f}%. The target must be at least twice the cost "
+            f"({2.0 * cost_pct:.2f}%) to leave a profit. Wait for a wider target or lower costs."
+        )
+        trade_note = (
+            "Wait. A BUY only counts when the target is at least twice the round-trip cost. "
+            "Try a longer timeframe or a calmer fee, and wait for more movement."
+        )
+        plan_note = "Reference levels only: the cost filter blocks this BUY."
+    elif label == "BUY":
         summary = f"Buy side has the edge on {tf['long']} bars: {n_bull} factors point up, {n_bear} point down."
         trade_note = (
             "Spot plan: buy the shares with your own cash. There is no leverage and no short selling. "
@@ -561,6 +603,10 @@ def build_signal(df: pd.DataFrame, li: int, tinfo: dict, tf: dict, intraday: boo
         "reward_pct": round(reward / entry * 100, 2) if entry else 0.0,
         "rr": round(reward / risk, 2) if risk else 0.0,
         "atr": round(atr, 4),
+        "cost_pct": round(cost_pct, 3),
+        "target_pct": round(target_pct, 2),
+        "cost_blocked": bool(cost_blocked),
+        "filter_note": filter_note,
         "summary": summary,
         "trade_note": trade_note,
         "plan_note": plan_note,
@@ -638,10 +684,7 @@ def simulate_trades(
 
         # Costs for one round trip: fee on both sides, slippage on both sides, one full spread.
         spread_pts = spread_cost(entry, kind)
-        spread_pct = (spread_pts / entry * 100.0) if entry else 0.0
-        fee_cost = 2.0 * fee_pct
-        slip_cost = 2.0 * slip_pct
-        cost_pct = fee_cost + slip_cost + spread_pct
+        cost_pct = cost_pct_at(entry, kind, fee_pct, slip_pct)
         net_pct = pct - cost_pct
 
         if result == "Open":
@@ -654,6 +697,7 @@ def simulate_trades(
             res_kind = "win" if net_pct > 0 else ("loss" if net_pct < 0 else "flat")
 
         trades.append({
+            "_entry_i": i,
             "signal_time": fmt_time_short(times[i], intraday),
             "signal_time_full": fmt_time_full(times[i], intraday),
             "label": str(lab),
@@ -704,8 +748,9 @@ def simulate_trades(
         "slip_cost_pct": round(2.0 * slip_pct, 3),
         "spread_cost_pct": round(sum((t["spread_pts"] / t["entry"] * 100.0) for t in trades if t["entry"]), 3) / len(trades) if trades else None,
     }
-    rows = list(reversed(trades[-max_rows:]))
-    return {"stats": stats, "rows": rows}
+    rows = [{k: v for k, v in t.items() if not k.startswith("_")} for t in reversed(trades[-max_rows:])]
+    # Bar index of every trade entry, in order (used to count skipped BUYs).
+    return {"stats": stats, "rows": rows, "entries": [t["_entry_i"] for t in trades]}
 
 
 def build_history(
@@ -717,8 +762,30 @@ def build_history(
     slip_pct: float = DEFAULT_SLIP_PCT,
     max_rows: int = MAX_HISTORY_ROWS,
 ) -> dict:
-    """Signal history for the BUY entries stored in df (spot, long only)."""
-    return simulate_trades(df, df["label"].to_numpy(object), kind, horizon, intraday, fee_pct, slip_pct, max_rows)
+    """Signal history for the BUY entries stored in df (spot, long only).
+
+    BUY entries blocked by the cost filter are left out. The blocked count only
+    includes the entries that would really have opened a trade, so a BUY that fires
+    while another trade is open is not counted as a skipped trade.
+    """
+    labels = df["label"].to_numpy(object)
+    buys = labels == "BUY"
+    ok = cost_ok_mask(df, kind, fee_pct, slip_pct)
+    kept = np.where(buys & ok, "BUY", np.where(labels == "SELL", "SELL", "WAIT")).astype(object)
+    kept[df["label"].isna()] = None
+    out = simulate_trades(df, kept, kind, horizon, intraday, fee_pct, slip_pct, max_rows)
+
+    # Run the unfiltered labels to see which BUYs would have opened a trade.
+    base = simulate_trades(df, labels, kind, horizon, intraday, fee_pct, slip_pct, max_rows=10 ** 9)
+    base_entries = base["entries"]
+    blocked = sum(1 for i in base_entries if not ok[i])
+    st = out["stats"]
+    st["blocked_by_cost"] = int(blocked)
+    st["filtered_buys"] = int(len(base_entries) - blocked)
+    st["candidate_buys"] = int(len(base_entries))
+    st["min_trades"] = MIN_TRADES_FOR_WIN_RATE
+    st["few_trades"] = bool(st["closed"] < MIN_TRADES_FOR_WIN_RATE)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -762,12 +829,7 @@ def factor_labels(df: pd.DataFrame, rule: str, kind: str, fee_pct: float, slip_p
         score = score + 2.0 * brk_up - 2.0 * brk_dn
         buy_ok = trend_buy & adx_ok
     elif rule == "cost_ok2":
-        atr = df["atr"].to_numpy(float)
-        cost_pct = 2.0 * fee_pct + 2.0 * slip_pct + np.array(
-            [spread_cost(float(c), kind) / float(c) * 100.0 if c else 0.0 for c in close]
-        )
-        target_pct = np.where(close > 0, TARGET_ATR * atr / close * 100.0, 0.0)
-        buy_ok = np.isfinite(target_pct) & (target_pct >= 2.0 * cost_pct)
+        buy_ok = cost_ok_mask(df, kind, fee_pct, slip_pct)
 
     buy = score >= BUY_AT
     if buy_ok is not None:
@@ -888,7 +950,7 @@ def analyze(ticker_id: str, tf_id: str, fee_pct=None, slip_pct=None, light: bool
     li = int(valid_idx[-1])
     has_volume = bool(df["has_volume"].iloc[li])
 
-    signal = build_signal(df, li, tinfo, tf, intraday, has_volume)
+    signal = build_signal(df, li, tinfo, tf, intraday, has_volume, fee, slip)
     last = df.iloc[li]
     market = market_status()
 
