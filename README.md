@@ -1,0 +1,105 @@
+# IHSG Spot (first version)
+
+A small one-page web app for technical analysis of IHSG and liquid Indonesian stocks,
+built for **spot trading only**. Pick a ticker and a timeframe. The app loads recent prices,
+computes EMA, RSI, MACD, Bollinger Bands and volume, turns them into one score, and shows
+**BUY / SELL / WAIT** with an entry, stop loss and target for a spot trade.
+
+The app is **long only**: you buy shares with your own cash, hold them, then sell them.
+There is no leverage, no margin, no short selling and no expiry. A SELL label means sell
+the shares you hold or stay out; it is an exit signal, not a short trade. The signal history
+and the factor test simulate BUY entries only.
+
+> Signals come from past prices only. This app is **not financial advice**.
+
+## Run it
+
+Needs Python 3.10+ and internet access.
+
+```bash
+cd ihsg-scalper
+pip install -r requirements.txt
+python app.py
+```
+
+Then open <http://127.0.0.1:8765> in a browser.
+
+- On Windows, if `python` is not found, use `py app.py`.
+- Use `python app.py --port 9000` to change the port.
+- No API key, no signup, no database. The app only calls Yahoo Finance.
+
+## What is in the app
+
+- **Tickers:** IHSG (`^JKSE`, default) is the only fixed button. Any IDX stock code works (`.JK` suffix), see below.
+- **Timeframes:** 1 min, 5 min (default), 15 min, 1 hour, 1 day.
+- **Indicators:** EMA 9 / 21 / 50, RSI 14, MACD 12/26/9, Bollinger Bands 20/2, volume against its 20-bar average, ATR 14, ADX 14, 20-bar support and resistance.
+- **Score (−10 … +10):**
+  - EMA 9 vs EMA 21: ±2
+  - Price vs EMA 50: ±1
+  - RSI 14: +2 (≤30) … −2 (≥70)
+  - MACD histogram: level + direction, +2 … −2
+  - Bollinger Bands: +2 below the lower band, −2 above the upper band
+  - Volume: ±1 when volume is ≥1.5× its 20-bar average, in the direction of the bar
+- **Spot only:** long trades only. BUY = buy or hold with your own cash. SELL = sell shares you hold or stay out. WAIT = wait. No leverage, margin, short selling or expiry.
+- **Signal:** score ≥ +3 is BUY, ≤ −3 is SELL, otherwise WAIT. Reasons are shown in plain words.
+- **Levels:** for a BUY, entry = last close (buy), stop = 1.2 × ATR below, target = 2.0 × ATR above (sell); rounded to IDX tick sizes. For a SELL, the levels are exit levels for shares you hold: sell near the entry, target = expected downside, stop = price that cancels the sell idea. WAIT shows a reference buy plan.
+- **Chart:** candles with EMAs and Bollinger Bands, drawdown/volume panel, RSI panel, MACD panel, and the current stop/target lines. The view is adjustable: drag the chart sideways to move back in time, zoom with the mouse wheel or the **+ Zoom in / − Zoom out** buttons (20 to 240 bars, 120 by default), and press **Reset view** or double-click to return to the latest bars. The price scale follows the bars in view. The view resets when you change ticker or timeframe.
+- **Fundamental analysis (stocks only):** a company snapshot from Yahoo Finance `quoteSummary` (crumb + cookie login, free): sector, industry, market cap, trailing and forward P/E, price to book, EPS, book value per share, ROE, ROA, net profit margin, revenue and earnings growth, dividend yield, payout ratio, debt to equity, current ratio, total revenue, net income, beta and the 52-week range. A simple checklist score adds or takes points for each item with fixed limits; the card shows the score in plain words and the top reason. It is slow context, not a spot signal: it does not change BUY / SELL / WAIT.
+- **Fair value check (stocks only):** the card also compares the price to a rough fair value and labels it **Undervalued / Fairly valued / Overvalued**. The fair value is the median of up to three estimates that need only the numbers above: the Graham number (√(22.5 × EPS × book value per share)), earnings power (EPS × a fair P/E of 12 plus half the earnings growth rate, kept 8–25) and book value (book value per share × a fair P/B of ROE ÷ 10, kept 0.5–3.5). The card shows the middle estimate, the low–high range and the gap in percent. Price 15% or more below fair is undervalued, 15% or more above is overvalued, the rest is fairly valued. A wide range means the estimates disagree; missing EPS or book value removes that estimate. The card adds a warning when the estimates are far apart (the highest is 1.6× the lowest or more), when the price is outside the 52-week range, or when the fair value estimate itself is outside the 52-week range, so the number does not read like a firm price target. This is a coarse check, not a price target. IHSG has no company financials, so the card shows a note for the index. Data is cached for 10 minutes. Endpoint: `/api/fundamentals?ticker=BMRI`.
+- **Signal history (spot, long only):** every change to BUY is one non-overlapping spot trade (buy, then sell at target, stop, or after N bars). SELL signals are exits for shares you hold and are not counted as trades. Shows gross move, cost and net move, gross and net win rate, average cost, best/worst net, and the last 12 BUY signals. Costs per round trip = broker fee on both sides + slippage on both sides + one bid/ask spread (one IDX tick, or 1 index point; free data has no past bid/ask quotes). Change the fee and slippage in the boxes on the page; defaults are 0.20% and 0.05% per side. The API also accepts `fee` and `slip` (percent per side, 0 to 5): `/api/analyze?ticker=IHSG&tf=5m&fee=0.25&slip=0.05`.
+- **Factor test:** for the loaded bars it runs the base score and six variants (EMA 50 trend filter, ADX ≥ 20 filter, support/resistance breakout ±2, EMA 50 + ADX ≥ 20, all three together, and a target ≥ 2× cost filter) through the same trade rules and costs. Only BUY entries are simulated (spot is long only). A table shows trades, net win rate, average move, average cost, average net, total net, and a verdict line says whether any rule beat costs. The best rule on the data is marked. The live score does **not** change; the test only reports.
+
+## Factor study result (25 Dec 2026)
+
+`study.py` runs the same spot simulation (long only: BUY entries only) over 6 tickers (IHSG, BMRI, BBCA, TLKM, ANTM, BBRI) × 4 timeframes (5m, 15m, 1h, 1d), fee 0.20% + slippage 0.05% per side, one-tick spread. Results below are from the spot-only version (25 Dec 2026).
+
+- Base score: 1,817 trades, net win rate 22.2%, average move **−0.09%**, average cost **0.81%**, average net **−0.90%**. Only 2 of 24 datasets had a positive average net (ANTM 1d +1.37%, IHSG 1d +0.61%); on intraday (5m/15m/1h) none of 18 did.
+- EMA 50 trend filter: average net −0.92%. ADX ≥ 20: −0.94%. ADX ≥ 25: −0.91%. S/R breakout ±2: −0.89%. EMA 50 + ADX ≥ 20: −0.95%. All three: −0.92%.
+- Other rules tried: pure breakout (−0.87%), breakout + trend + ADX (−0.86%), momentum (−0.98%), mean reversion (−0.77%), pullback (−0.72%, 55 trades), MACD cross (−1.06%), target covers cost (−0.91%), target ≥ 2× cost (−0.82%, 526 trades).
+- Stop/target sweep (1.0–2.0 ATR stop, 1.5–3.0 ATR target, horizon ×1–×2): best average net −0.82% (stop 2.0, target 3.0, horizon ×1).
+
+Conclusion: no tested factor makes the signal beat costs. The average move before cost is about zero, so the problem is not only costs: the score has no measurable edge on this sample. The factor test card in the app shows the same check live for any ticker and timeframe, with your fee and slippage. An earlier both-sides (long + short) run gave 3,411 trades and net −0.85%; the spot-only check confirms the same conclusion.
+
+## Any ticker, watchlist and live updates
+
+IHSG is the only fixed button. Type any IDX stock code in the box next to it (for example `BMRI`, `ANTM`, `ICBP`, or `bbca.jk`) and press Enter or **Analyze**. The app adds `.JK` and loads the data from Yahoo Finance. Type `^JKSE` for IHSG, or any other Yahoo `^` index. If Yahoo has no data for the code, the app shows an error and keeps the last good result.
+
+Press **+ Watchlist** to save the stock you are looking at (up to 20). Watchlist chips show the current signal for each stock on the selected timeframe. Click a chip to open it, click × to remove it. The list is stored in this browser (`localStorage`), not on the server.
+
+The status line shows the IDX market status by a WIB clock: Monday to Friday, 09:00–12:00 and 13:30–15:50 WIB. Public holidays are not checked. With **Auto-refresh** on (default), the page loads new prices every 20 s while the market is open and about once a minute when it is closed. During market hours the last bar is still forming, so its close and the signal can change until the bar ends. Yahoo data can be delayed by about 15 minutes, so this is not a true real-time tick feed. A real-time feed needs a paid IDX/broker data source.
+
+The API accepts the same input: `/api/analyze?ticker=BMRI&tf=5m`. Add `light=1` to get only the signal and last price (used for watchlist badges).
+
+## Data source and free limits
+
+Yahoo Finance chart endpoint (`query1.finance.yahoo.com/v8/finance/chart/...`), no key.
+Checked on 25 Dec 2026:
+
+| Timeframe | Free history | Notes |
+|---|---|---|
+| 1 min | ~7–8 days | intraday, WIB |
+| 5 min | ~60 days | intraday, WIB |
+| 15 min | ~60 days | intraday, WIB |
+| 1 hour | ~1 year | intraday, WIB |
+| 1 day | ~2 years | end-of-day |
+
+Known limits:
+
+- Yahoo intraday data is **not an official IDX feed** and can be delayed (about 15 minutes). It is fine for learning and slow short-term spot trading, not for tick-by-tick trading.
+- IHSG (`^JKSE`) has **no volume on intraday bars** from Yahoo. The volume factor is neutral for IHSG on intraday timeframes.
+- The last bar can still be forming while the market is open.
+- Lunch-break and closed slots come back as empty bars and are dropped.
+
+## Files
+
+- `app.py` – local web server (Python standard library) + `/api/analyze` and `/api/fundamentals` JSON endpoints
+- `analysis.py` – Yahoo fetch, indicators, score, spot plan levels, signal history, factor test, fundamental snapshot
+- `study.py` – research helper for the factor study (not called by the app); run `python study.py`
+- `static/index.html`, `static/style.css`, `static/app.js` – the one page UI and canvas chart
+- `requirements.txt` – requests, pandas, numpy
+
+## What would make it better (next steps)
+
+- A paid or broker real-time IDX data feed (for example an IDX-licensed vendor or your broker's API) for true real-time 1-minute spot entries.
+- Real bid/ask spread history (from your broker) to replace the one-tick spread estimate, plus a proper backtest page.
+- A signal with a real edge: test on more history and more tickers, and add price action / market context (support and resistance levels, market breadth) instead of more indicators. The app is spot only (long only), so a falling score gives an exit label, not a short trade.

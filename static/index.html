@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IHSG Spot — Technical Analysis for Spot Trading on Indonesian Stocks</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">IS</div>
+      <div>
+        <h1>IHSG Spot</h1>
+        <p>Technical analysis and spot signals for the Jakarta market. Long only: no short, no leverage.</p>
+      </div>
+    </div>
+    <div class="disclaimer-banner" role="note">
+      <strong>Not financial advice.</strong> Signals come from past prices only. Past results do not promise future results. Check your own risk.
+    </div>
+  </header>
+
+  <main>
+    <section class="card controls" aria-label="Settings">
+      <div class="control-group">
+        <span class="control-label">Ticker</span>
+        <div class="chips" id="ticker-buttons" role="group" aria-label="Ticker">
+          <button type="button" class="chip active" data-id="IHSG">IHSG</button>
+        </div>
+        <div class="ticker-search">
+          <input type="text" id="ticker-input" list="ticker-suggestions" placeholder="Any IDX code, e.g. BMRI"
+                 maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false"
+                 aria-label="Type any IDX stock code">
+          <datalist id="ticker-suggestions">
+            <option value="IHSG"></option><option value="BBCA"></option><option value="BBRI"></option>
+            <option value="TLKM"></option><option value="ASII"></option><option value="GOTO"></option>
+            <option value="BMRI"></option><option value="BBNI"></option><option value="ANTM"></option>
+            <option value="ADRO"></option><option value="PTBA"></option><option value="UNVR"></option>
+          </datalist>
+          <button type="button" class="btn-refresh" id="ticker-go">Analyze</button>
+          <button type="button" class="btn-refresh" id="watch-toggle" title="Add or remove the current ticker in your watchlist">+ Watchlist</button>
+        </div>
+        <div class="watchlist-row">
+          <span class="control-label">Watchlist</span>
+          <div class="chips" id="watchlist-buttons" role="group" aria-label="Watchlist"></div>
+          <span class="watchlist-empty" id="watchlist-empty">Empty. Search a stock and press “+ Watchlist”. Your list is saved in this browser.</span>
+        </div>
+      </div>
+      <div class="control-group">
+        <span class="control-label">Timeframe</span>
+        <div class="chips" id="tf-buttons" role="group" aria-label="Timeframe">
+          <button type="button" class="chip" data-id="1m">1 min</button>
+          <button type="button" class="chip active" data-id="5m">5 min</button>
+          <button type="button" class="chip" data-id="15m">15 min</button>
+          <button type="button" class="chip" data-id="1h">1 hour</button>
+          <button type="button" class="chip" data-id="1d">1 day</button>
+        </div>
+        <button type="button" class="btn-refresh" id="refresh" title="Load fresh price data">↻ Refresh</button>
+        <label class="live-toggle" title="Load new prices again every 20 seconds">
+          <input type="checkbox" id="auto-refresh" checked> Auto-refresh 20 s
+        </label>
+      </div>
+      <div class="live-status" id="live-status" role="status">Loading market status…</div>
+      <div class="timeframe-note" id="timeframe-note">Loading…</div>
+    </section>
+
+    <div class="error-box hidden" id="error-box" role="alert"></div>
+
+    <div class="layout">
+      <div class="col-main">
+        <section class="card chart-card">
+          <div class="card-head">
+            <div>
+              <h2>Price chart</h2>
+              <p class="muted" id="meta-line"></p>
+            </div>
+            <div class="legend" aria-hidden="true">
+              <span><i style="background:#f5c542"></i>EMA 9</span>
+              <span><i style="background:#42a5f5"></i>EMA 21</span>
+              <span><i style="background:#c084fc"></i>EMA 50</span>
+              <span><i class="band"></i>Bollinger 20, 2</span>
+              <span><i style="background:#26a69a"></i>Target</span>
+              <span><i style="background:#ef5350"></i>Stop</span>
+            </div>
+          </div>
+          <div class="chart-tools" role="group" aria-label="Chart view controls">
+            <button type="button" class="btn-refresh" id="zoom-in" title="Zoom in: show fewer bars in more detail">+ Zoom in</button>
+            <button type="button" class="btn-refresh" id="zoom-out" title="Zoom out: show more bars">− Zoom out</button>
+            <button type="button" class="btn-refresh" id="zoom-reset" title="Show the latest bars again">Reset view</button>
+            <span class="chart-hint" id="zoom-info"></span>
+          </div>
+          <div class="chart-wrap" id="chart-wrap">
+            <canvas id="chart" aria-label="Price chart with EMA, Bollinger Bands, volume, RSI and MACD"></canvas>
+            <div class="chart-loading" id="chart-loading">Loading price data…</div>
+            <div class="tooltip hidden" id="tooltip"></div>
+          </div>
+          <div class="chart-foot">
+            Hover the chart to read bar values. Drag the chart sideways to move back in time. Use the mouse wheel
+            or the zoom buttons to show more or fewer bars. Double-click to go back to the latest bars. Dashed green
+            and red lines are the target and stop of the current signal.
+            Data: Yahoo Finance, free, no API key. Intraday prices may be delayed.
+          </div>
+        </section>
+
+        <section class="card history-card">
+          <div class="card-head">
+            <div>
+              <h2>Signal history</h2>
+              <p class="muted" id="history-sub"></p>
+            </div>
+            <div class="cost-inputs" role="group" aria-label="Trading costs">
+              <label class="cost-field">
+                <span>Broker fee % <em>per side</em></span>
+                <input type="number" id="cost-fee" min="0" max="5" step="0.01" value="0.20" inputmode="decimal" aria-label="Broker fee percent per side">
+              </label>
+              <label class="cost-field">
+                <span>Slippage % <em>per side</em></span>
+                <input type="number" id="cost-slip" min="0" max="5" step="0.01" value="0.05" inputmode="decimal" aria-label="Slippage percent per side">
+              </label>
+            </div>
+          </div>
+          <div class="cost-note" id="cost-note"></div>
+          <div class="stats" id="history-stats"></div>
+          <div class="table-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Signal time</th><th>Signal</th><th class="num">Entry</th><th class="num">Stop</th>
+                  <th class="num">Target</th><th>Closed at</th><th>Result</th>
+                  <th class="num">Move</th><th class="num">Cost</th><th class="num">Net</th>
+                </tr>
+              </thead>
+              <tbody id="history-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card factor-card">
+          <div class="card-head">
+            <div>
+              <h2>Factor test</h2>
+              <p class="muted" id="factor-sub"></p>
+            </div>
+          </div>
+          <div class="factor-verdict" id="factor-verdict" role="status"></div>
+          <div class="table-wrap">
+            <table class="history-table factor-table">
+              <thead>
+                <tr>
+                  <th>Rule</th><th class="num">Trades</th><th class="num">Net win rate</th>
+                  <th class="num">Avg move</th><th class="num">Avg cost</th><th class="num">Avg net</th>
+                  <th class="num">Total net</th><th>Result</th>
+                </tr>
+              </thead>
+              <tbody id="factor-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <aside class="col-side">
+        <section class="card signal-card" id="signal-card">
+          <div class="signal-head">
+            <div>
+              <h2 id="signal-title">–</h2>
+              <p class="muted" id="signal-desc"></p>
+            </div>
+            <span class="tf-chip" id="signal-tf-chip">Signal timeframe: –</span>
+          </div>
+          <div class="signal-main">
+            <div class="badge wait" id="signal-badge">…</div>
+            <div class="score-wrap">
+              <div class="score-text" id="score-text">Score –</div>
+              <div class="score-track"><div class="score-marker" id="score-marker"></div></div>
+              <div class="score-sub" id="score-sub"></div>
+            </div>
+          </div>
+          <p class="summary" id="signal-summary"></p>
+          <div class="levels">
+            <div class="level"><span>Entry</span><b id="lv-entry">–</b></div>
+            <div class="level stop"><span>Stop loss</span><b id="lv-stop">–</b></div>
+            <div class="level target"><span>Target</span><b id="lv-target">–</b></div>
+          </div>
+          <div class="level-meta">
+            <div><span>Risk</span><b id="lv-risk">–</b></div>
+            <div><span>Reward</span><b id="lv-reward">–</b></div>
+            <div><span>Reward : risk</span><b id="lv-rr">–</b></div>
+          </div>
+          <p class="plan-note" id="plan-note"></p>
+          <p class="trade-note" id="trade-note"></p>
+        </section>
+
+        <section class="card reasons-card">
+          <h2>Why this signal</h2>
+          <ul class="reasons" id="reasons"></ul>
+        </section>
+
+        <section class="card values-card">
+          <h2>Indicator values</h2>
+          <dl class="values" id="values"></dl>
+        </section>
+
+        <section class="card fund-card">
+          <div class="card-head">
+            <div>
+              <h2>Fundamental analysis</h2>
+              <p class="muted" id="fund-sub"></p>
+            </div>
+          </div>
+          <div class="factor-verdict" id="fund-verdict" role="status">Loading fundamental data…</div>
+          <div class="val-line" id="fund-value"></div>
+          <dl class="values" id="fund-values"></dl>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="foot">
+      <div class="foot-card">
+        <h3>How to read this page</h3>
+        <ul>
+          <li><strong>Spot only.</strong> This app plans spot trades only: buy the shares with your own cash, hold them, then sell them. There is no leverage, no margin, no short selling and no expiry. BUY means buy or hold, SELL means sell the shares you hold or stay out, and WAIT means wait. A SELL label is an exit signal, not a short trade.</li>
+          <li><strong>Watchlist and live updates.</strong> Press “+ Watchlist” to save the stock you are looking at. The watchlist chips show the current signal for each stock on the selected timeframe. Click a chip to open it, click × to remove it. The list is stored in this browser only. With auto-refresh on, the page loads new prices every 20 seconds while the IDX market is open, and once a minute when it is closed. During market hours the last bar is still forming, so its close and the signal can change until the bar ends. Yahoo data can be delayed by about 15 minutes, so this is not a true real-time tick feed.</li>
+          <li><strong>Market hours.</strong> The status line uses a clock: Monday to Friday, 09:00–12:00 and 13:30–15:50 WIB. Public holidays are not checked. On a holiday the market is shut but the status line can still say open; prices then stay at the last session.</li>
+          <li><strong>Any stock.</strong> Type any IDX stock code in the box next to the ticker buttons (for example BMRI, ANTM, ICBP). The app adds <code>.JK</code> and loads the price from Yahoo Finance. Type <code>^JKSE</code> for IHSG. If Yahoo has no data for the code, the app says so.</li>
+          <li><strong>Signal timeframe.</strong> The BUY / SELL / WAIT label uses the bars of the selected timeframe only. 1 min, 5 min, 15 min and 1 hour are intraday bars in WIB (Jakarta time). 1 day uses end-of-day closes. Check the line under the buttons before you trade.</li>
+          <li><strong>Score.</strong> Six factors add up to a score from −10 to +10: EMA 9 vs EMA 21 (±2), price vs EMA 50 (±1), RSI 14 (±2), MACD histogram (±2), Bollinger Bands (±2), volume vs its 20-bar average (±1). +3 or more is BUY (buy with your own cash), −3 or less is SELL (sell shares you hold or stay out), anything between is WAIT. The app never opens a short trade.</li>
+          <li><strong>Factor test.</strong> A check of whether a filter really helps after costs. Each rule (EMA 50 trend filter, ADX ≥ 20 filter, support/resistance breakout, combinations, and a target-versus-cost filter) runs on the same loaded bars with the same target, stop, horizon and costs as the signal history. Spot is long only, so only BUY entries are simulated. The best rule is marked, and the verdict line says whether any rule beat costs. If no rule beats costs, keep the base score and treat the signal as a watch tool, not a profit promise.</li>
+          <li><strong>Chart view.</strong> Drag the chart sideways to look at older bars. Use the mouse wheel or the zoom buttons to show more or fewer bars. <em>Reset view</em> (or a double-click) returns to the latest bars. The price scale follows the bars you see, so zoomed candles are easier to read. The zoom range applies per ticker and timeframe, and the chart loads the latest 240 bars.</li>
+          <li><strong>Fundamental analysis.</strong> For a stock, the page shows a company snapshot from Yahoo Finance: market cap, P/E, price to book, EPS, ROE, margins, revenue and earnings growth, dividend yield, debt and the 52-week range. The score adds or takes points for each item with fixed limits (for example P/E ≤ 10 adds 2, P/E > 25 takes 1). It is a slow-moving context check, not a spot signal, and it does not change the BUY / SELL / WAIT label. An index like IHSG has no company financials, so the card shows a note instead. Data can be delayed and can be missing for some stocks.</li>
+          <li><strong>Levels.</strong> For a BUY, entry is the last close (where you buy), stop loss is 1.2 × ATR (average true range) below, and target is 2.0 × ATR above (where you sell). For a SELL, the levels are for shares you already hold: sell near the entry, the target is the expected downside, and the stop is the price that cancels the sell idea. Prices snap to IDX tick sizes. ATR shows how much the price normally moves in one bar.</li>
+          <li><strong>Signal history.</strong> A simple check on past bars for spot trading: each change to BUY is one spot trade (buy, then sell at target, stop, or after a fixed number of bars). SELL signals are exits for shares you hold, so they are not counted as trades. The <em>Move</em> column is the raw price move. The <em>Cost</em> column takes out trading costs for one round trip: the broker fee on both sides (buy and sell), slippage on both sides, and one full bid/ask spread. <em>Net</em> is Move minus Cost, and the stats use Net. Set the fee and slippage in the boxes above the table. The spread uses one IDX tick as the cost, because free data has no past bid/ask quotes. Real spreads can be wider.</li>
+        </ul>
+      </div>
+      <div class="foot-card">
+        <h3>Data notes</h3>
+        <ul>
+          <li><strong>Source.</strong> Yahoo Finance public chart data, free and without an API key. IHSG is <code>^JKSE</code>; stocks use the <code>.JK</code> suffix. Data can be delayed by up to about 15 minutes and is not an official IDX feed.</li>
+          <li><strong>Free intraday limits.</strong> 1-minute bars: about 7 days. 5-minute and 15-minute bars: about 60 days. 1-hour bars: about 1 year. Daily bars: about 2 years.</li>
+          <li><strong>IHSG volume.</strong> Yahoo gives no volume for the index on intraday bars. The volume factor stays neutral for IHSG on intraday timeframes.</li>
+          <li><strong>Daily bars vs short-term spot.</strong> Daily data is end-of-day. Use it for swing context, not for short-term spot entries.</li>
+          <li><strong>Risk note.</strong> Signals come from past prices only. This app is not financial advice and not a recommendation to buy or sell any stock.</li>
+        </ul>
+      </div>
+    </footer>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
