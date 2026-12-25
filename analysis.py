@@ -619,6 +619,32 @@ def build_signal(
 # Signal history (simple walk-forward check)
 # ---------------------------------------------------------------------------
 
+def entry_levels(entry: float, atr: float, kind: str) -> tuple[float, float]:
+    """Stop and target for a spot buy at entry, snapped to the tick size."""
+    if atr <= 0:
+        atr = max(entry * 0.005, 0.01)
+    min_step = 0.01 if kind == "index" else tick_size(entry)
+    stop = min(float(round_level(entry - STOP_ATR * atr, kind, "down")), entry - min_step)
+    target = max(float(round_level(entry + TARGET_ATR * atr, kind, "up")), entry + min_step)
+    return stop, target
+
+
+def find_exit(highs, lows, closes, start: int, stop: float, target: float, horizon: int):
+    """First stop, target or time exit after bar start: (bar, price, result).
+
+    The bar is None when the trade is still open at the end of the data.
+    """
+    n = len(closes)
+    for j in range(start + 1, min(start + horizon, n - 1) + 1):
+        if float(lows[j]) <= stop:
+            return j, stop, "Stop hit"
+        if float(highs[j]) >= target:
+            return j, target, "Target hit"
+    if start + horizon <= n - 1:
+        return start + horizon, float(closes[start + horizon]), "Time exit"
+    return None, float(closes[n - 1]), "Open"
+
+
 def simulate_trades(
     df: pd.DataFrame,
     labels,
@@ -628,12 +654,18 @@ def simulate_trades(
     fee_pct: float = DEFAULT_FEE_PCT,
     slip_pct: float = DEFAULT_SLIP_PCT,
     max_rows: int = MAX_HISTORY_ROWS,
+    skipped=None,
 ) -> dict:
     """Walk forward over one label per bar and return spot trades plus stats.
 
     Spot is long only: a change to BUY opens a buy, and the trade closes at target,
     stop, or after the horizon. SELL labels are exits for shares you hold, so they
     never open a short trade.
+
+    skipped is an optional bool mask over the bars. A marked bar would have opened a
+    trade, but the cost filter removed it, so it is counted in the stats instead of
+    traded. Counting happens on this same walk: a marked bar inside a trade, or inside
+    a lost trade already counted, is left out, because it would not have opened one.
     """
     closes = df["close"].to_numpy(float)
     highs = df["high"].to_numpy(float)
@@ -642,43 +674,32 @@ def simulate_trades(
     times = list(df["time"])
     n = len(df)
     trades: list[dict] = []
+    skipped_n = 0  # BUY entries the cost filter removed, counted only while flat
+    busy_until = -1  # last bar of a trade or of a counted lost trade
     i = 0
     prev_lab = None  # label of the previous bar; a trade opens only when the label changes to BUY
 
     while i < n:
         lab = labels[i]
         if lab != "BUY" or lab == prev_lab:
+            if skipped is not None and skipped[i] and i > busy_until:
+                # No trade is open here, so this BUY would have opened one.
+                skipped_n += 1
+                atr_skip = float(atrs[i]) if np.isfinite(atrs[i]) else 0.0
+                stop_skip, target_skip = entry_levels(float(closes[i]), atr_skip, kind)
+                exit_skip, _, _ = find_exit(highs, lows, closes, i, stop_skip, target_skip, horizon)
+                busy_until = n - 1 if exit_skip is None else exit_skip
             prev_lab = lab
             i += 1
             continue
         entry = float(closes[i])
         atr = float(atrs[i]) if np.isfinite(atrs[i]) else 0.0
-        if atr <= 0:
-            atr = max(entry * 0.005, 0.01)
-        min_step = 0.01 if kind == "index" else tick_size(entry)
-        stop = min(float(round_level(entry - STOP_ATR * atr, kind, "down")), entry - min_step)
-        target = max(float(round_level(entry + TARGET_ATR * atr, kind, "up")), entry + min_step)
-
-        exit_i = None
-        exit_price = None
-        result = None
-        for j in range(i + 1, min(i + horizon, n - 1) + 1):
-            hi, lo = float(highs[j]), float(lows[j])
-            if lo <= stop:
-                result, exit_i, exit_price = "Stop hit", j, stop
-                break
-            if hi >= target:
-                result, exit_i, exit_price = "Target hit", j, target
-                break
-
+        stop, target = entry_levels(entry, atr, kind)
+        exit_i, exit_price, result = find_exit(highs, lows, closes, i, stop, target, horizon)
         if exit_i is None:
-            if i + horizon <= n - 1:
-                exit_i = i + horizon
-                exit_price = float(closes[exit_i])
-                result = "Time exit"
-            else:
-                result = "Open"
-                exit_price = float(closes[n - 1])
+            result = "Open"
+        else:
+            busy_until = max(busy_until, exit_i)
 
         pct = (exit_price - entry) / entry * 100.0
 
@@ -697,7 +718,6 @@ def simulate_trades(
             res_kind = "win" if net_pct > 0 else ("loss" if net_pct < 0 else "flat")
 
         trades.append({
-            "_entry_i": i,
             "signal_time": fmt_time_short(times[i], intraday),
             "signal_time_full": fmt_time_full(times[i], intraday),
             "label": str(lab),
@@ -747,10 +767,11 @@ def simulate_trades(
         "fee_cost_pct": round(2.0 * fee_pct, 3),
         "slip_cost_pct": round(2.0 * slip_pct, 3),
         "spread_cost_pct": round(sum((t["spread_pts"] / t["entry"] * 100.0) for t in trades if t["entry"]), 3) / len(trades) if trades else None,
+        "blocked_by_cost": int(skipped_n),
+        "filtered_buys": len(trades),
     }
-    rows = [{k: v for k, v in t.items() if not k.startswith("_")} for t in reversed(trades[-max_rows:])]
-    # Bar index of every trade entry, in order (used to count skipped BUYs).
-    return {"stats": stats, "rows": rows, "entries": [t["_entry_i"] for t in trades]}
+    rows = list(reversed(trades[-max_rows:]))
+    return {"stats": stats, "rows": rows}
 
 
 def build_history(
@@ -764,25 +785,23 @@ def build_history(
 ) -> dict:
     """Signal history for the BUY entries stored in df (spot, long only).
 
-    BUY entries blocked by the cost filter are left out. The blocked count only
-    includes the entries that would really have opened a trade, so a BUY that fires
-    while another trade is open is not counted as a skipped trade.
+    BUY entries blocked by the cost filter are left out. The skipped count comes from
+    the same walk as the trades: a blocked BUY is counted only when no trade is open at
+    that bar, so it is a trade the filter really removes. A BUY that fires while a
+    trade is still open opens nothing, so counting it would overstate the filter.
     """
     labels = df["label"].to_numpy(object)
     buys = labels == "BUY"
     ok = cost_ok_mask(df, kind, fee_pct, slip_pct)
     kept = np.where(buys & ok, "BUY", np.where(labels == "SELL", "SELL", "WAIT")).astype(object)
     kept[df["label"].isna()] = None
-    out = simulate_trades(df, kept, kind, horizon, intraday, fee_pct, slip_pct, max_rows)
 
-    # Run the unfiltered labels to see which BUYs would have opened a trade.
-    base = simulate_trades(df, labels, kind, horizon, intraday, fee_pct, slip_pct, max_rows=10 ** 9)
-    base_entries = base["entries"]
-    blocked = sum(1 for i in base_entries if not ok[i])
+    # A BUY that starts here passes the score but fails the cost filter.
+    rises = buys & ~np.concatenate(([False], buys[:-1]))
+    skipped = rises & ~ok
+    out = simulate_trades(df, kept, kind, horizon, intraday, fee_pct, slip_pct, max_rows, skipped=skipped)
     st = out["stats"]
-    st["blocked_by_cost"] = int(blocked)
-    st["filtered_buys"] = int(len(base_entries) - blocked)
-    st["candidate_buys"] = int(len(base_entries))
+    st["candidate_buys"] = int(st["filtered_buys"] + st["blocked_by_cost"])
     st["min_trades"] = MIN_TRADES_FOR_WIN_RATE
     st["few_trades"] = bool(st["closed"] < MIN_TRADES_FOR_WIN_RATE)
     return out
