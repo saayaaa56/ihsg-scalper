@@ -330,13 +330,27 @@ def cost_pct_at(price: float, kind: str, fee_pct: float, slip_pct: float) -> flo
     return 2.0 * fee_pct + 2.0 * slip_pct + spread_cost(price, kind) / price * 100.0
 
 
+def target_pct_at(price: float, atr: float) -> float:
+    """Target as a percent of price: 2 x ATR above the entry."""
+    return TARGET_ATR * atr / price * 100.0 if price > 0 else 0.0
+
+
+def target_ok(price: float, atr: float, kind: str, fee_pct: float, slip_pct: float) -> bool:
+    """True when the 2 x ATR target is at least twice the round-trip cost.
+
+    This is the one cost filter rule. The signal card and the signal history both ask
+    this function, so they cannot disagree about a BUY.
+    """
+    return target_pct_at(price, atr) >= 2.0 * cost_pct_at(price, kind, fee_pct, slip_pct)
+
+
 def cost_ok_mask(df: pd.DataFrame, kind: str, fee_pct: float, slip_pct: float):
-    """True on bars where the 2 x ATR target is at least twice the round-trip cost."""
-    close = df["close"].to_numpy(float)
-    atr = df["atr"].to_numpy(float)
-    target_pct = np.where(close > 0, TARGET_ATR * atr / close * 100.0, 0.0)
-    cost_pct = np.array([cost_pct_at(float(c), kind, fee_pct, slip_pct) for c in close])
-    return np.isfinite(target_pct) & (target_pct >= 2.0 * cost_pct)
+    """True on bars where target_ok holds."""
+    closes = df["close"].to_numpy(float)
+    atrs = df["atr"].to_numpy(float)
+    return np.array([
+        target_ok(float(c), float(a), kind, fee_pct, slip_pct) for c, a in zip(closes, atrs)
+    ])
 
 
 def spread_cost(price: float, kind: str) -> float:
@@ -538,8 +552,9 @@ def build_signal(
     risk = abs(entry - stop)
     reward = abs(target - entry)
     cost_pct = cost_pct_at(close, kind, fee_pct, slip_pct)
-    target_pct = reward / entry * 100.0 if entry else 0.0
-    cost_blocked = label == "BUY" and target_pct < 2.0 * cost_pct
+    target_pct = target_pct_at(close, atr)
+    # Ask the same function the signal history asks, so the card and the trades agree.
+    cost_blocked = label == "BUY" and not target_ok(close, atr, kind, fee_pct, slip_pct)
     if cost_blocked:
         label, side = "WAIT", "wait"
     row = last.copy()
