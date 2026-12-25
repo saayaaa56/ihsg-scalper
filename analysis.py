@@ -325,9 +325,14 @@ def clamp_cost(value, default: float) -> float:
 
 def cost_pct_at(price: float, kind: str, fee_pct: float, slip_pct: float) -> float:
     """Round-trip cost in percent: fee and slippage on both sides, plus one full spread."""
+    return cost_pct_side(price, kind, 2.0 * (fee_pct + slip_pct))
+
+
+def cost_pct_side(price: float, kind: str, side_pct: float) -> float:
+    """Round-trip cost in percent when side_pct already holds fee + slippage for both sides."""
     if not price:
         return 0.0
-    return 2.0 * fee_pct + 2.0 * slip_pct + spread_cost(price, kind) / price * 100.0
+    return side_pct + spread_cost(price, kind) / price * 100.0
 
 
 def target_pct_at(price: float, atr: float) -> float:
@@ -336,20 +341,31 @@ def target_pct_at(price: float, atr: float) -> float:
 
 
 def target_ok(price: float, atr: float, kind: str, fee_pct: float, slip_pct: float) -> bool:
+    """True when the 2 x ATR target is at least twice the round-trip cost."""
+    return target_ok_side(price, atr, kind, 2.0 * (fee_pct + slip_pct))
+
+
+def target_ok_side(price: float, atr: float, kind: str, side_pct: float) -> bool:
     """True when the 2 x ATR target is at least twice the round-trip cost.
 
-    This is the one cost filter rule. The signal card and the signal history both ask
-    this function, so they cannot disagree about a BUY.
+    This holds the one cost filter rule. The signal card asks target_ok and the
+    signal history asks this function, so they cannot disagree about a BUY.
+    side_pct is fee + slippage for both sides, summed once by the caller.
     """
-    return target_pct_at(price, atr) >= 2.0 * cost_pct_at(price, kind, fee_pct, slip_pct)
+    return target_pct_at(price, atr) >= 2.0 * cost_pct_side(price, kind, side_pct)
 
 
 def cost_ok_mask(df: pd.DataFrame, kind: str, fee_pct: float, slip_pct: float):
-    """True on bars where target_ok holds."""
+    """True on bars where target_ok holds.
+
+    The fee and slippage part of the cost is the same on every bar, so it is summed
+    once here and not once per bar.
+    """
+    side_pct = 2.0 * (fee_pct + slip_pct)
     closes = df["close"].to_numpy(float)
     atrs = df["atr"].to_numpy(float)
     return np.array([
-        target_ok(float(c), float(a), kind, fee_pct, slip_pct) for c, a in zip(closes, atrs)
+        target_ok_side(float(c), float(a), kind, side_pct) for c, a in zip(closes, atrs)
     ])
 
 
@@ -1285,31 +1301,19 @@ def _fair_value(price, eps, bvps, roe, earn_g, w52l=None, w52h=None) -> dict | N
     """
     if price is None or price <= 0:
         return None
-    methods: list[dict] = []
+    methods: list[tuple[str, float]] = []
     if eps is not None and eps > 0 and bvps is not None and bvps > 0:
-        methods.append({
-            "name": "Graham number",
-            "value": math.sqrt(22.5 * eps * bvps),
-            "formula": "Square root of 22.5 × EPS × book value per share.",
-        })
+        methods.append(("Graham number", math.sqrt(22.5 * eps * bvps)))
     if eps is not None and eps > 0:
         fair_pe = _clamp(12.0 + 0.5 * (earn_g or 0.0), 8.0, 25.0)
-        methods.append({
-            "name": "Earnings power",
-            "value": eps * fair_pe,
-            "formula": f"EPS × fair P/E {fair_pe:.0f} (12 plus half the earnings growth rate, kept between 8 and 25).",
-        })
+        methods.append(("Earnings power", eps * fair_pe))
     if bvps is not None and bvps > 0 and roe is not None:
         fair_pb = _clamp(roe / 10.0, 0.5, 3.5)
-        methods.append({
-            "name": "Book value",
-            "value": bvps * fair_pb,
-            "formula": f"Book value per share × fair P/B {fair_pb:.1f} (ROE ÷ 10, kept between 0.5 and 3.5).",
-        })
+        methods.append(("Book value", bvps * fair_pb))
     if not methods:
         return None
 
-    values = sorted(m["value"] for m in methods)
+    values = sorted(v for _, v in methods)
     fair = float(np.median(values))
     if not math.isfinite(fair) or fair <= 0:
         return None
@@ -1317,13 +1321,10 @@ def _fair_value(price, eps, bvps, roe, earn_g, w52l=None, w52h=None) -> dict | N
     diff = (price / fair - 1.0) * 100.0
     if diff <= -15.0:
         kind, label = "under", "Undervalued"
-        text = f"Price is {abs(diff):.0f}% below the fair value estimate. This simple check says the stock is cheap."
     elif diff >= 15.0:
         kind, label = "over", "Overvalued"
-        text = f"Price is {diff:.0f}% above the fair value estimate. This simple check says the stock is expensive."
     else:
         kind, label = "fair", "Fairly valued"
-        text = f"Price is {abs(diff):.0f}% away from the fair value estimate. This simple check says the price is near fair."
 
     warnings: list[str] = []
     if len(values) > 1 and values[0] > 0 and values[-1] / values[0] >= 1.6:
@@ -1346,11 +1347,7 @@ def _fair_value(price, eps, bvps, roe, earn_g, w52l=None, w52h=None) -> dict | N
         "label": label,
         "kind": kind,
         "warnings": warnings,
-        "methods": [
-            {"name": m["name"], "value": round(m["value"], 2), "formula": m["formula"]}
-            for m in methods
-        ],
-        "text": text,
+        "estimates": ", ".join(f"{name} {_money(round(v, 2))}" for name, v in methods),
     }
 
 
@@ -1528,9 +1525,7 @@ def fundamentals(ticker_id: str) -> dict:
         add(
             "Fair value (estimate)",
             _money(valuation["fair"]),
-            "Middle of the simple estimates: " + ", ".join(
-                f'{m["name"]} {_money(m["value"])}' for m in valuation["methods"]
-            ),
+            "Middle of the simple estimates: " + valuation["estimates"],
         )
         add(
             "Fair value range",
