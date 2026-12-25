@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -619,6 +620,23 @@ def build_signal(
 # Signal history (simple walk-forward check)
 # ---------------------------------------------------------------------------
 
+class Trade(NamedTuple):
+    """One simulated spot trade, kept as a tuple so the walk stays fast."""
+
+    i: int                 # bar where the trade opened
+    exit_i: int | None     # bar where it closed, None while still open
+    exit_price: float
+    entry: float
+    stop: float
+    target: float
+    result: str            # Target hit, Stop hit, Time exit, Open
+    res_kind: str          # win, loss, flat, open
+    gross_pct: float       # price move before costs
+    cost_pct: float        # round-trip cost
+    net_pct: float         # move after costs
+    spread_pts: float
+
+
 def entry_levels(entry: float, atr: float, kind: str) -> tuple[float, float]:
     """Stop and target for a spot buy at entry, snapped to the tick size."""
     if atr <= 0:
@@ -719,7 +737,7 @@ def simulate_trades(
         else:
             res_kind = "win" if net_pct > 0 else ("loss" if net_pct < 0 else "flat")
 
-        trades.append((
+        trades.append(Trade(
             i, exit_i, float(exit_price), entry, stop, target, result, res_kind,
             round(pct, 2), round(cost_pct, 3), round(net_pct, 2), round(spread_pts, 4),
         ))
@@ -729,17 +747,15 @@ def simulate_trades(
         prev_lab = labels[exit_i]
         i = exit_i + 1
 
-    # Tuple layout: i, exit_i, exit_price, entry, stop, target, result, res_kind,
-    #               gross_pct, cost_pct, net_pct, spread_pts
-    closed = [t for t in trades if t[6] != "Open"]
-    wins = sum(1 for t in closed if t[7] == "win")
-    losses = sum(1 for t in closed if t[7] == "loss")
+    closed = [t for t in trades if t.result != "Open"]
+    wins = sum(1 for t in closed if t.res_kind == "win")
+    losses = sum(1 for t in closed if t.res_kind == "loss")
     decided = wins + losses
-    net = [t[10] for t in closed]
-    gross = [t[8] for t in closed]
-    costs = [t[9] for t in closed]
-    gross_wins = sum(1 for t in closed if t[8] > 0)
-    flipped = sum(1 for t in closed if t[8] > 0 and t[10] <= 0)
+    net = [t.net_pct for t in closed]
+    gross = [t.gross_pct for t in closed]
+    costs = [t.cost_pct for t in closed]
+    gross_wins = sum(1 for t in closed if t.gross_pct > 0)
+    flipped = sum(1 for t in closed if t.gross_pct > 0 and t.net_pct <= 0)
     stats = {
         "closed": len(closed),
         "wins": wins,
@@ -757,7 +773,7 @@ def simulate_trades(
         "slip_pct": round(slip_pct, 3),
         "fee_cost_pct": round(2.0 * fee_pct, 3),
         "slip_cost_pct": round(2.0 * slip_pct, 3),
-        "spread_cost_pct": round(sum((t[11] / t[3] * 100.0) for t in trades if t[3]), 3) / len(trades) if trades else None,
+        "spread_cost_pct": round(sum((t.spread_pts / t.entry * 100.0) for t in trades if t.entry), 3) / len(trades) if trades else None,
         "total_net_pct": round(sum(net), 1) if net else None,
         "blocked_by_cost": int(skipped_n),
         "filtered_buys": len(trades),
@@ -767,23 +783,23 @@ def simulate_trades(
     tail = trades[-max_rows:] if max_rows > 0 else []
     rows = [
         {
-            "signal_time": fmt_time_short(times[i], intraday),
-            "signal_time_full": fmt_time_full(times[i], intraday),
+            "signal_time": fmt_time_short(times[t.i], intraday),
+            "signal_time_full": fmt_time_full(times[t.i], intraday),
             "label": "BUY",
-            "entry": round(entry, 4),
-            "stop": round(stop, 4),
-            "target": round(target, 4),
-            "exit_time": fmt_time_short(times[exit_i], intraday) if exit_i is not None else "Still open",
-            "exit_price": round(float(exit_price), 4),
-            "result": result,
-            "result_kind": res_kind,
-            "gross_pct": gross_pct,
-            "cost_pct": cost_pct,
-            "net_pct": net_pct,
-            "spread_pts": spread_pts,
-            "open": result == "Open",
+            "entry": round(t.entry, 4),
+            "stop": round(t.stop, 4),
+            "target": round(t.target, 4),
+            "exit_time": fmt_time_short(times[t.exit_i], intraday) if t.exit_i is not None else "Still open",
+            "exit_price": round(t.exit_price, 4),
+            "result": t.result,
+            "result_kind": t.res_kind,
+            "gross_pct": t.gross_pct,
+            "cost_pct": t.cost_pct,
+            "net_pct": t.net_pct,
+            "spread_pts": t.spread_pts,
+            "open": t.result == "Open",
         }
-        for i, exit_i, exit_price, entry, stop, target, result, res_kind, gross_pct, cost_pct, net_pct, spread_pts in reversed(tail)
+        for t in reversed(tail)
     ]
     return {"stats": stats, "rows": rows}
 
