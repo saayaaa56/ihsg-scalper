@@ -671,9 +671,11 @@ def simulate_trades(
     highs = df["high"].to_numpy(float)
     lows = df["low"].to_numpy(float)
     atrs = df["atr"].to_numpy(float)
-    times = list(df["time"])
+    # The datetime array is read one bar at a time, and only for shown rows. Turning the
+    # whole column into a numpy array costs about 8 ms per call on 3,700 bars.
+    times = df["time"].array
     n = len(df)
-    trades: list[dict] = []
+    trades: list[tuple] = []  # compact rows, with bar numbers instead of time strings
     skipped_n = 0  # BUY entries the cost filter removed, counted only while flat
     busy_until = -1  # last bar of a trade or of a counted lost trade
     i = 0
@@ -717,38 +719,27 @@ def simulate_trades(
         else:
             res_kind = "win" if net_pct > 0 else ("loss" if net_pct < 0 else "flat")
 
-        trades.append({
-            "signal_time": fmt_time_short(times[i], intraday),
-            "signal_time_full": fmt_time_full(times[i], intraday),
-            "label": str(lab),
-            "entry": round(entry, 4),
-            "stop": round(stop, 4),
-            "target": round(target, 4),
-            "exit_time": fmt_time_short(times[exit_i], intraday) if exit_i is not None else "Still open",
-            "exit_price": round(float(exit_price), 4),
-            "result": result,
-            "result_kind": res_kind,
-            "gross_pct": round(pct, 2),
-            "cost_pct": round(cost_pct, 3),
-            "net_pct": round(net_pct, 2),
-            "spread_pts": round(spread_pts, 4),
-            "open": result == "Open",
-        })
+        trades.append((
+            i, exit_i, float(exit_price), entry, stop, target, result, res_kind,
+            round(pct, 2), round(cost_pct, 3), round(net_pct, 2), round(spread_pts, 4),
+        ))
 
         if result == "Open":
             break
         prev_lab = labels[exit_i]
         i = exit_i + 1
 
-    closed = [t for t in trades if not t["open"]]
-    wins = sum(1 for t in closed if t["result_kind"] == "win")
-    losses = sum(1 for t in closed if t["result_kind"] == "loss")
+    # Tuple layout: i, exit_i, exit_price, entry, stop, target, result, res_kind,
+    #               gross_pct, cost_pct, net_pct, spread_pts
+    closed = [t for t in trades if t[6] != "Open"]
+    wins = sum(1 for t in closed if t[7] == "win")
+    losses = sum(1 for t in closed if t[7] == "loss")
     decided = wins + losses
-    net = [t["net_pct"] for t in closed]
-    gross = [t["gross_pct"] for t in closed]
-    costs = [t["cost_pct"] for t in closed]
-    gross_wins = sum(1 for t in closed if t["gross_pct"] > 0)
-    flipped = sum(1 for t in closed if t["gross_pct"] > 0 and t["net_pct"] <= 0)
+    net = [t[10] for t in closed]
+    gross = [t[8] for t in closed]
+    costs = [t[9] for t in closed]
+    gross_wins = sum(1 for t in closed if t[8] > 0)
+    flipped = sum(1 for t in closed if t[8] > 0 and t[10] <= 0)
     stats = {
         "closed": len(closed),
         "wins": wins,
@@ -766,11 +757,34 @@ def simulate_trades(
         "slip_pct": round(slip_pct, 3),
         "fee_cost_pct": round(2.0 * fee_pct, 3),
         "slip_cost_pct": round(2.0 * slip_pct, 3),
-        "spread_cost_pct": round(sum((t["spread_pts"] / t["entry"] * 100.0) for t in trades if t["entry"]), 3) / len(trades) if trades else None,
+        "spread_cost_pct": round(sum((t[11] / t[3] * 100.0) for t in trades if t[3]), 3) / len(trades) if trades else None,
+        "total_net_pct": round(sum(net), 1) if net else None,
         "blocked_by_cost": int(skipped_n),
         "filtered_buys": len(trades),
     }
-    rows = list(reversed(trades[-max_rows:]))
+
+    # Time strings are made here only for the rows the page shows.
+    tail = trades[-max_rows:] if max_rows > 0 else []
+    rows = [
+        {
+            "signal_time": fmt_time_short(times[i], intraday),
+            "signal_time_full": fmt_time_full(times[i], intraday),
+            "label": "BUY",
+            "entry": round(entry, 4),
+            "stop": round(stop, 4),
+            "target": round(target, 4),
+            "exit_time": fmt_time_short(times[exit_i], intraday) if exit_i is not None else "Still open",
+            "exit_price": round(float(exit_price), 4),
+            "result": result,
+            "result_kind": res_kind,
+            "gross_pct": gross_pct,
+            "cost_pct": cost_pct,
+            "net_pct": net_pct,
+            "spread_pts": spread_pts,
+            "open": result == "Open",
+        }
+        for i, exit_i, exit_price, entry, stop, target, result, res_kind, gross_pct, cost_pct, net_pct, spread_pts in reversed(tail)
+    ]
     return {"stats": stats, "rows": rows}
 
 
@@ -868,9 +882,9 @@ def factor_test(df: pd.DataFrame, kind: str, horizon: int, intraday: bool, fee_p
     rows = []
     for rid, name, rule in FACTOR_RULES:
         labels = factor_labels(df, rid, kind, fee_pct, slip_pct)
-        res = simulate_trades(df, labels, kind, horizon, intraday, fee_pct, slip_pct, max_rows=10**9)
+        # The table shows counts and averages only, so no trade rows are built.
+        res = simulate_trades(df, labels, kind, horizon, intraday, fee_pct, slip_pct, max_rows=0)
         st = res["stats"]
-        nets = [t["net_pct"] for t in res["rows"] if not t["open"]]
         rows.append({
             "id": rid,
             "name": name,
@@ -880,7 +894,7 @@ def factor_test(df: pd.DataFrame, kind: str, horizon: int, intraday: bool, fee_p
             "avg_gross_pct": st["avg_gross_pct"],
             "avg_cost_pct": st["avg_cost_pct"],
             "avg_net_pct": st["avg_pct"],
-            "total_net_pct": round(sum(nets), 1) if nets else None,
+            "total_net_pct": st["total_net_pct"],
             "beats_cost": bool(st["avg_pct"] is not None and st["avg_pct"] > 0),
         })
 
