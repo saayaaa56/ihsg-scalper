@@ -33,6 +33,8 @@ CHART_BARS = 5000   # bars sent to the browser: all the history Yahoo keeps for 
 MAX_HISTORY_ROWS = 12
 # Below this many closed trades the win rate and the averages say little.
 MIN_TRADES_FOR_WIN_RATE = 10
+# Most points sent to the browser for the equity curve; long records are sampled down.
+MAX_EQUITY_POINTS = 240
 
 # Trading cost settings for the signal history (all in percent, per side unless noted)
 DEFAULT_FEE_PCT = 0.20   # broker fee, one side (buy or sell); a round trip pays it twice
@@ -810,6 +812,25 @@ def simulate_trades(
         "blocked_by_cost": int(lost_trades),
     }
 
+    # Equity curve: net % added up trade by trade, in the order the trades closed.
+    # A long record is sampled down, so the page gets a short list.
+    running, points = 0.0, []
+    for t in closed:
+        running += t.net_pct
+        points.append((t.exit_i, round(running, 2)))
+    if points:
+        step = max(1, math.ceil(len(points) / MAX_EQUITY_POINTS))
+        picked = points[::step]
+        if picked[-1] != points[-1]:
+            picked.append(points[-1])
+    else:
+        picked = []
+    stats["equity"] = {
+        "labels": [fmt_time_short(times[i], intraday) for i, _ in picked],
+        "values": [v for _, v in picked],
+        "trades": len(points),
+    }
+
     # Time strings are made here only for the rows the page shows.
     tail = trades[-max_rows:] if max_rows > 0 else []
     rows = [
@@ -833,6 +854,66 @@ def simulate_trades(
         for t in reversed(tail)
     ]
     return {"stats": stats, "rows": rows}
+
+
+# Fee per side the cost stress table tries, in percent.
+STRESS_FEES = (0.0, 0.05, 0.10, 0.15, 0.20, 0.30)
+
+
+def cost_stress(st: dict) -> dict:
+    """Break-even cost and the average net at a few fee levels.
+
+    This uses the same closed trades, so the cost filter is not run again: a lower
+    fee would also let more BUYs pass, and those trades are not in this table.
+
+    The break-even cost is the average move before cost. At that cost per round trip
+    the average net is zero. Slippage and spread stay as they are, so the fee part
+    that is still worth paying follows from it.
+    """
+    gross = st.get("avg_gross_pct")
+    closed = int(st.get("closed") or 0)
+    if gross is None or not closed:
+        return {"rows": [], "breakeven_cost_pct": None, "max_fee_pct": None,
+                "note": "No closed trades, so there is no cost to compare against."}
+
+    slip = float(st.get("slip_pct") or 0.0)
+    spread = float(st.get("spread_cost_pct") or 0.0)
+    extra = 2.0 * slip + spread  # cost that does not depend on the fee
+    fee_now = st.get("fee_pct")
+    fees = sorted(set(STRESS_FEES + ((round(float(fee_now), 3),) if fee_now is not None else ())))
+
+    rows = []
+    for fee in fees:
+        cost = 2.0 * fee + extra
+        net = gross - cost
+        rows.append({
+            "fee_pct": round(fee, 3),
+            "cost_pct": round(cost, 2),
+            "avg_net_pct": round(net, 2),
+            "total_net_pct": round(net * closed, 1),
+            "current": fee_now is not None and abs(fee - float(fee_now)) < 1e-9,
+        })
+
+    breakeven = round(gross, 2)
+    max_fee = (gross - extra) / 2.0
+    if gross > 0:
+        note = (
+            f"Break-even: the average trade gains {gross:+.2f}% before cost, so a round trip of "
+            f"{breakeven:.2f}% makes the average net zero. With slippage {slip:.2f}% per side and the "
+            f"spread, the broker fee can be up to {max_fee:.2f}% per side and still break even."
+        )
+    else:
+        note = (
+            f"Even at zero cost this timeframe does not make money: the average move before cost is "
+            f"{gross:+.2f}%. A lower fee will not turn it positive."
+        )
+        max_fee = None
+    return {
+        "rows": rows,
+        "breakeven_cost_pct": breakeven,
+        "max_fee_pct": round(max_fee, 2) if max_fee is not None else None,
+        "note": note,
+    }
 
 
 def build_history(
@@ -867,6 +948,7 @@ def build_history(
     st["buy_entries"] = int(st["trades_taken"] + st["blocked_by_cost"])
     st["min_trades"] = MIN_TRADES_FOR_WIN_RATE
     st["few_trades"] = bool(st["closed"] < MIN_TRADES_FOR_WIN_RATE)
+    st["cost_stress"] = cost_stress(st)
     return out
 
 

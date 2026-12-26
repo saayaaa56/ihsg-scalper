@@ -352,6 +352,24 @@ function renderHistory(d) {
     .map(([a, b, cls]) => `<div class="stat"><span>${esc(a)}</span><b class="${cls}">${esc(b)}</b></div>`)
     .join("");
 
+  // Say it plainly when this timeframe loses after cost. With a small sample the
+  // small-sample note above already says the averages say little, so this waits.
+  const edge = $("#history-edge");
+  const nClosed = Number(st.closed) || 0;
+  if (isNum(st.avg_pct) && nClosed >= Number(st.min_trades) && Number(st.avg_pct) <= 0) {
+    edge.textContent =
+      `No edge on ${d.meta.tf_label} bars at these costs: average net ${fmtPct(st.avg_pct)} per trade over ` +
+      `${nClosed} closed trade${nClosed === 1 ? "" : "s"}. The BUYs lose money after cost here, so treat ` +
+      `the signal as a reading aid, not as a way to make money.`;
+    edge.classList.remove("hidden");
+  } else {
+    edge.classList.add("hidden");
+    edge.textContent = "";
+  }
+
+  renderEquity(d);
+  renderStress(st);
+
   const tbody = $("#history-body");
   if (!h.rows.length) {
     tbody.innerHTML = `<tr><td colspan="10" class="empty">No BUY signals in the loaded data yet.</td></tr>`;
@@ -372,6 +390,129 @@ function renderHistory(d) {
       <td class="num ${toneOf(r.net_pct)}">${fmtPct(r.net_pct)}</td>
     </tr>`;
   }).join("");
+}
+
+/* Equity curve: net % after cost, added up trade by trade. */
+function renderEquity(d) {
+  const eq = (d.history && d.history.stats && d.history.stats.equity) || { labels: [], values: [], trades: 0 };
+  const info = $("#equity-info"), note = $("#equity-note"), cv = $("#equity");
+  const vals = eq.values || [];
+  if (!cv) return;
+  if (!vals.length) {
+    info.textContent = "";
+    note.textContent = "No closed trades yet, so there is no equity curve.";
+    const ctx = cv.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    cv.width = Math.max(1, cv.width);
+    cv.height = Math.max(1, cv.height);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    return;
+  }
+  const last = vals[vals.length - 1];
+  const nTxt = `${eq.trades} trade${eq.trades === 1 ? "" : "s"}`;
+  info.textContent = `${nTxt} · final ${fmtPct(last)}`;
+  note.textContent =
+    `One point per closed trade. The line adds up net % after cost, so a run of small losses shows as a fall ` +
+    `and the final number is the total of all trades. Final total ${fmtPct(last)} from ${nTxt}.`;
+  drawEquity(cv, eq);
+}
+
+function drawEquity(cv, eq) {
+  const W = cv.clientWidth || 600, H = cv.clientHeight || 150;
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const vals = eq.values, labels = eq.labels || [];
+  const padL = 10, padR = 54, padT = 10, padB = 18;
+  const plotW = Math.max(10, W - padL - padR), plotH = Math.max(10, H - padT - padB);
+  let mn = Math.min(0, ...vals), mx = Math.max(0, ...vals);
+  if (mx - mn < 1e-9) { mx += 1; mn -= 1; }
+  const pad = (mx - mn) * 0.08;
+  mn -= pad; mx += pad;
+  const y = (v) => padT + ((mx - v) / (mx - mn)) * plotH;
+  const x = (i) => padL + (vals.length === 1 ? plotW : (i / (vals.length - 1)) * plotW);
+
+  const y0 = Math.round(y(0)) + 0.5;
+  ctx.strokeStyle = COL.grid;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, y0);
+  ctx.lineTo(padL + plotW, y0);
+  ctx.stroke();
+
+  const flat = vals.length === 1;
+  const col = vals[vals.length - 1] >= 0 ? COL.up : COL.down;
+  const fill = vals[vals.length - 1] >= 0 ? "rgba(38,166,154,0.14)" : "rgba(239,83,80,0.14)";
+
+  ctx.beginPath();
+  ctx.moveTo(x(0), y(0));
+  vals.forEach((v, i) => ctx.lineTo(x(i), y(v)));
+  if (!flat) ctx.lineTo(x(vals.length - 1), y(0));
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+
+  if (!flat) {
+    ctx.beginPath();
+    vals.forEach((v, i) => (i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v))));
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+
+  // The last point always shows, even when the record holds one trade.
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.arc(x(vals.length - 1), y(vals[vals.length - 1]), 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.font = font(10.5);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = COL.axis;
+  ctx.fillText(fmtPct(mx, 1), padL + plotW + 6, padT + 4);
+  ctx.fillText(fmtPct(mn, 1), padL + plotW + 6, padT + plotH - 4);
+  ctx.textBaseline = "alphabetic";
+  if (labels.length) {
+    ctx.fillText(labels[0], padL, H - 4);
+    const lastTxt = labels[labels.length - 1];
+    const tw = ctx.measureText(lastTxt).width;
+    ctx.fillText(lastTxt, Math.max(padL + plotW - tw, padL), H - 4);
+  }
+}
+
+/* Cost stress table: average net at a few fee levels, and the break-even point. */
+function renderStress(st) {
+  const cs = st.cost_stress || { rows: [] };
+  const body = $("#stress-body"), note = $("#stress-note");
+  if (!body) return;
+  if (!cs.rows || !cs.rows.length) {
+    body.innerHTML = `<tr><td colspan="5" class="empty">No closed trades yet, so there is no break-even to show.</td></tr>`;
+    note.textContent = cs.note || "";
+    return;
+  }
+  body.innerHTML = cs.rows.map((r) => {
+    const res = Number(r.avg_net_pct) > 0
+      ? `<span class="res win">Makes money</span>`
+      : Number(r.avg_net_pct) === 0
+        ? `<span class="res open">Zero</span>`
+        : `<span class="res loss">Loses</span>`;
+    const feeTxt = `${fmtNum(r.fee_pct, 2)}%${r.current ? ` <span class="best-tag">now</span>` : ""}`;
+    return `<tr class="${r.current ? "now" : ""}">
+      <td>${feeTxt}</td>
+      <td class="num cost">${fmtNum(r.cost_pct, 2)}%</td>
+      <td class="num ${toneOf(r.avg_net_pct)}">${fmtPct(r.avg_net_pct)}</td>
+      <td class="num ${toneOf(r.total_net_pct)}">${fmtSigned(r.total_net_pct, 1, "%")}</td>
+      <td>${res}</td>
+    </tr>`;
+  }).join("");
+  note.textContent = cs.note || "";
 }
 
 function renderFactors(d) {
@@ -1099,6 +1240,7 @@ function init() {
   } else {
     window.addEventListener("resize", drawChart);
   }
+  window.addEventListener("resize", () => { if (state.data) renderEquity(state.data); });
 
   load("IHSG", "5m");
 }

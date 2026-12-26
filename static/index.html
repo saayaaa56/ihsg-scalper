@@ -121,8 +121,32 @@
             </div>
           </div>
           <div class="cost-note" id="cost-note"></div>
+          <div class="factor-verdict bad hidden" id="history-edge" role="status"></div>
           <p class="filter-note hidden" id="history-warn"></p>
           <div class="stats" id="history-stats"></div>
+          <div class="equity-block">
+            <div class="equity-head">
+              <span class="control-label">Equity curve · net added up trade by trade</span>
+              <span class="chart-hint" id="equity-info"></span>
+            </div>
+            <canvas id="equity" aria-label="Equity curve: net result added up trade by trade"></canvas>
+            <p class="cost-note" id="equity-note"></p>
+          </div>
+          <div class="stress-block">
+            <span class="control-label">Cost stress · where the result turns zero</span>
+            <div class="table-wrap">
+              <table class="history-table stress-table">
+                <thead>
+                  <tr>
+                    <th>Fee per side</th><th class="num">Cost per round trip</th>
+                    <th class="num">Avg net per trade</th><th class="num">Total net</th><th>Result</th>
+                  </tr>
+                </thead>
+                <tbody id="stress-body"></tbody>
+              </table>
+            </div>
+            <p class="cost-note" id="stress-note"></p>
+          </div>
           <div class="table-wrap">
             <table class="history-table">
               <thead>

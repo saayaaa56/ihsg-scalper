@@ -300,6 +300,17 @@ main { max-width: 1440px; margin: 0 auto; padding: 10px 20px 40px; }
 .stat b.pos, .pos { color: var(--green-bright); }
 .stat b.neg, .neg { color: var(--red-bright); }
 
+.equity-block, .stress-block { margin-bottom: 12px; }
+.equity-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin-bottom: 6px; }
+#equity {
+  display: block; width: 100%; height: 150px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+}
+.equity-block .cost-note, .stress-block .cost-note { margin: 6px 0 0; }
+.stress-block > .control-label { display: block; margin-bottom: 6px; }
+.stress-table { min-width: 560px; }
+.stress-table tr.now td { background: rgba(66, 165, 245, .07); }
+
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
 .history-table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 880px; }
 .history-table th {
