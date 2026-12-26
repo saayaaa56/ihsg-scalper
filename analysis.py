@@ -29,7 +29,7 @@ BUY_AT = 3
 SELL_AT = -3
 STOP_ATR = 1.2      # stop loss = 1.2 x ATR away from entry
 TARGET_ATR = 2.0    # target = 2.0 x ATR away from entry
-CHART_BARS = 240    # bars sent to the browser for the chart
+CHART_BARS = 5000   # bars sent to the browser: all the history Yahoo keeps for each timeframe
 MAX_HISTORY_ROWS = 12
 # Below this many closed trades the win rate and the averages say little.
 MIN_TRADES_FOR_WIN_RATE = 10

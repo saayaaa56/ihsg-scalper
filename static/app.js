@@ -556,6 +556,16 @@ function resetView() {
   drawChart();
 }
 
+/* Show every bar loaded for this ticker and timeframe. */
+function showAllBars() {
+  const d = state.data;
+  if (!d) return;
+  const n = d.chart.close.length;
+  state.view = { count: n, offset: 0 };
+  hideTooltipNow();
+  drawChart();
+}
+
 /* factor < 1 zooms in, > 1 zooms out. anchor is the 0..1 position in the plot that stays put
    (default 1 = right edge, the latest bar in view). */
 function zoomView(factor, anchor) {
@@ -1081,6 +1091,7 @@ function init() {
   }, { passive: false });
   $("#zoom-in").addEventListener("click", () => zoomView(0.7));
   $("#zoom-out").addEventListener("click", () => zoomView(1.4));
+  $("#zoom-all").addEventListener("click", showAllBars);
   $("#zoom-reset").addEventListener("click", resetView);
 
   if (window.ResizeObserver) {
