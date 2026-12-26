@@ -249,6 +249,88 @@ def _sweep_exits(tickers=None, tfs=None, stops=SWEEP_STOPS, targets=SWEEP_TARGET
     print("pass% is the share of BUY entries whose target is at least twice the cost.")
 
 
+# Walk-forward check: run a rule on each part of the record, oldest part first.
+# The idea: if the edge is real, it shows up in the early bars and in the late bars.
+WF_RULES = ("base", "trend_adx20")
+
+
+def _slice_stats(df, labels, kind, horizon, intraday, lo, hi, fee=FEE, slip=SLIP):
+    """Trades and stats for one slice of the bars, lo up to hi (hi not included).
+
+    Trades that would close after hi stay open in this slice, so they are left out.
+    That keeps the early slice blind to the later bars.
+    """
+    part = df.iloc[lo:hi]
+    res = A.simulate_trades(part, labels[lo:hi], kind, horizon, intraday, fee, slip, max_rows=0)
+    st = res["stats"]
+    st["from"] = A.fmt_time_short(df["time"].iloc[lo], intraday)
+    st["to"] = A.fmt_time_short(df["time"].iloc[hi - 1], intraday)
+    return st
+
+
+def walk_forward(df, rule, kind, horizon, intraday, folds=2, fee=FEE, slip=SLIP):
+    """Stats for one rule on each of folds equal parts of the bars.
+
+    The parts start where the score first has a value, so each part has a warm-up
+    behind it. Returns an empty list when the bars are too few to split.
+    """
+    labels = dict((n, l) for n, _, l in strategy_variants(df, kind))[rule]
+    valid = np.flatnonzero(df["score"].notna().to_numpy())
+    lo = int(valid[0]) if len(valid) else 0
+    n = len(df) - lo
+    if folds < 2 or n < (horizon + 1) * folds:
+        return []
+    edges = [lo + round(n * k / folds) for k in range(folds)] + [len(df)]
+    out = []
+    for a, b in zip(edges, edges[1:]):
+        if b - a < horizon + 1:
+            return []
+        out.append(_slice_stats(df, labels, kind, horizon, intraday, a, b, fee, slip))
+    return out
+
+
+def _walk_forward(tickers=None, tfs=None, folds=2):
+    """Print the walk-forward check: does the edge hold in the early and the late bars?"""
+    tickers = tickers or TICKERS
+    tfs = tfs or TFS
+    frames = []
+    for t in tickers:
+        for tf_id in tfs:
+            try:
+                tinfo = A.find_ticker(t)
+                tf = A.find_timeframe(tf_id)
+                df, _ = A.load_frame(tinfo["symbol"], tf)
+            except Exception:
+                continue
+            if df["score"].notna().sum() >= 60:
+                frames.append((t, tf_id, tinfo, tf, df))
+
+    head = f"{'dataset':<12}{'rule':<14}" + "".join(f"{'net' + str(k + 1):>8}{'trd' + str(k + 1):>7}" for k in range(folds)) + f"{'same':>7}"
+    print(f"\nWalk-forward check ({folds} parts of the record, oldest first, horizon in bars per timeframe):")
+    print(head)
+    print("-" * len(head))
+    kept = total = 0
+    for t, tf_id, tinfo, tf, df in frames:
+        for rule in WF_RULES:
+            parts = walk_forward(df, rule, tinfo["kind"], tf["horizon"], tf["interval"] != "1d", folds)
+            if not parts:
+                continue
+            nets = [p["avg_pct"] for p in parts]
+            total += 1
+            # Same means: every part had trades and the average net stayed on one side of zero.
+            known = [v for v in nets if v is not None]
+            same = len(known) == folds and (all(v > 0 for v in known) or all(v < 0 for v in known))
+            kept += 1 if same and known and all(v > 0 for v in known) else 0
+            cells = ""
+            for p in parts:
+                net_txt = "-" if p["avg_pct"] is None else format(p["avg_pct"], ".2f")
+                cells += format(net_txt, ">8") + format(p["closed"], ">7")
+            print(format(t + " " + tf_id, "<12") + format(rule, "<14") + cells + format("yes" if same else "no", ">7"))
+    print("net = average net % per trade after costs. trd = closed trades.")
+    print("same = yes when every part had trades and the average net kept the same sign. A few trades in a part say little.")
+    print(f"Average net stayed above zero in every part for {kept} of {total} dataset-rule rows.")
+
+
 def _floats(text, default):
     """Read a comma separated list of numbers, or keep the default."""
     if not text:
@@ -260,9 +342,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Factor study for the IHSG spot signal.")
     parser.add_argument("--targets", help="target in ATR units, comma separated (default 1.5,2,3)")
     parser.add_argument("--stops", help="stop in ATR units, comma separated (default 1,1.5,2)")
+    parser.add_argument("--folds", type=int, default=2, help="parts of the record for the walk-forward check (default 2)")
+    parser.add_argument("--walk-only", action="store_true", help="run only the walk-forward check")
     args = parser.parse_args(argv)
     stops = _floats(args.stops, SWEEP_STOPS)
     targets = _floats(args.targets, SWEEP_TARGETS)
+    folds = max(2, args.folds)
+    if args.walk_only:
+        _walk_forward(folds=folds)
+        return
     per, all_trades = run()
     names = list(per.keys())
     print(f"\nCosts per trade: fee {FEE}% x2 + slippage {SLIP}% x2 + spread.")
@@ -283,6 +371,7 @@ def main(argv=None):
         print(line)
 
     _sweep_exits(stops=stops, targets=targets)
+    _walk_forward(folds=folds)
 
 
 if __name__ == "__main__":

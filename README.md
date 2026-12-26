@@ -52,7 +52,7 @@ Then open <http://127.0.0.1:8765> in a browser.
 
 ## Factor study result (25 Dec 2026)
 
-`study.py` runs the same spot simulation (long only: BUY entries only) over 6 tickers (IHSG, BMRI, BBCA, TLKM, ANTM, BBRI) × 4 timeframes (5m, 15m, 1h, 1d), fee 0.20% + slippage 0.05% per side, one-tick spread. Results below are from the spot-only version (25 Dec 2026). The exit sweep at the end uses stop 1.0–2.0 ATR and target 1.5–3.0 ATR by default; change them with `python study.py --targets 2,2.5 --stops 1.5`. Its `pass%` column is the share of BUY entries whose target is at least twice the round-trip cost, so a target of 2 ATR shows why 5-minute BUYs rarely pass the cost filter.
+`study.py` runs the same spot simulation (long only: BUY entries only) over 6 tickers (IHSG, BMRI, BBCA, TLKM, ANTM, BBRI) × 4 timeframes (5m, 15m, 1h, 1d), fee 0.20% + slippage 0.05% per side, one-tick spread. Results below are from the spot-only version (25 Dec 2026). The exit sweep at the end uses stop 1.0–2.0 ATR and target 1.5–3.0 ATR by default; change them with `python study.py --targets 2,2.5 --stops 1.5`. Its `pass%` column is the share of BUY entries whose target is at least twice the round-trip cost, so a target of 2 ATR shows why 5-minute BUYs rarely pass the cost filter. The last table is the walk-forward check: it runs the base rule and the EMA 50 + ADX ≥ 20 rule on the early bars and on the late bars of each dataset, to show whether the edge survives. Change the number of parts with `--folds`.
 
 - Base score: 1,817 trades, net win rate 22.2%, average move **−0.09%**, average cost **0.81%**, average net **−0.90%**. Only 2 of 24 datasets had a positive average net (ANTM 1d +1.37%, IHSG 1d +0.61%); on intraday (5m/15m/1h) none of 18 did.
 - EMA 50 trend filter: average net −0.92%. ADX ≥ 20: −0.94%. ADX ≥ 25: −0.91%. S/R breakout ±2: −0.89%. EMA 50 + ADX ≥ 20: −0.95%. All three: −0.92%.
@@ -60,6 +60,17 @@ Then open <http://127.0.0.1:8765> in a browser.
 - Stop/target sweep (1.0–2.0 ATR stop, 1.5–3.0 ATR target, horizon ×1–×2): best average net −0.82% (stop 2.0, target 3.0, horizon ×1).
 
 Conclusion: no tested factor makes the signal beat costs. The average move before cost is about zero, so the problem is not only costs: the score has no measurable edge on this sample. The factor test card in the app shows the same check live for any ticker and timeframe, with your fee and slippage. An earlier both-sides (long + short) run gave 3,411 trades and net −0.85%; the spot-only check confirms the same conclusion.
+
+### Walk-forward check (26 Dec 2026)
+
+The last table in `study.py` asks a harder question: does a rule still work on bars it was not fitted on? It splits each dataset's bars into 2 equal parts, oldest first, and runs the base rule and the EMA 50 + ADX ≥ 20 rule on each part. A trade that would close after the split stays open in that part, so the early part cannot see the later bars. Use `python study.py --folds 3` for more parts, or `python study.py --walk-only` to run just this check.
+
+- Average net stayed above zero in both parts in only 2 of 48 dataset-rule rows: IHSG 1d base (+0.48% early, +1.05% late, but the late part has 4 trades) and ANTM 1d with the EMA 50 + ADX filter (+1.03%, then +13.38% from 1 trade). Both are daily and both rest on very few trades.
+- 45 of 48 rows kept the same sign in both parts, and almost all of them are negative in both. The loss is steady, not a run of bad luck in one period.
+- 3 rows flipped sign (IHSG 1d with the filter, BMRI 1d with the filter, ANTM 1d base), so no daily result holds up across the whole record either.
+- The intraday loss is a little worse in the later part than in the early part on most datasets.
+
+The daily edge the factor study showed does not survive this split. Treat the intraday signal as a reading aid, not as a strategy that makes money after costs.
 
 ## Any ticker, watchlist and live updates
 
