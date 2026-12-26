@@ -121,10 +121,9 @@ def strategy_variants(df, kind="stock"):
     yield "macd_cross", "MACD histogram crosses zero + EMA 50 trend", lab
 
 
-def run(tickers=None, tfs=None, fee=FEE, slip=SLIP):
-    tickers = tickers or TICKERS
-    tfs = tfs or TFS
-    all_trades, per = {}, {}
+def _frames(tickers, tfs):
+    """Load each dataset once, as (ticker, tf id, ticker info, timeframe, bars)."""
+    out = []
     for t in tickers:
         for tf_id in tfs:
             try:
@@ -134,26 +133,32 @@ def run(tickers=None, tfs=None, fee=FEE, slip=SLIP):
             except Exception as exc:
                 print(f"skip {t} {tf_id}: {exc}", file=sys.stderr)
                 continue
-            if df["score"].notna().sum() < 60:
-                continue
-            kind = tinfo["kind"]
-            intraday = tf["interval"] != "1d"
-            for name, desc, labels in strategy_variants(df, kind):
-                full = A.simulate_trades(df, labels, kind, tf["horizon"], intraday, fee, slip, max_rows=10**9)
-                per.setdefault(name, {"desc": desc, "datasets": {}})
-                per[name]["datasets"][(t, tf_id)] = full["stats"]
-                bag = all_trades.setdefault(name, {"net": [], "gross": [], "cost": [], "wins": 0, "decided": 0, "closed": 0})
-                for row in full["rows"]:
-                    if row["open"]:
-                        continue
-                    bag["net"].append(row["net_pct"])
-                    bag["gross"].append(row["gross_pct"])
-                    bag["cost"].append(row["cost_pct"])
-                    bag["closed"] += 1
-                    if row["result_kind"] == "win":
-                        bag["wins"] += 1
-                    if row["result_kind"] in ("win", "loss"):
-                        bag["decided"] += 1
+            if df["score"].notna().sum() >= 60:
+                out.append((t, tf_id, tinfo, tf, df))
+    return out
+
+
+def run(tickers=None, tfs=None, fee=FEE, slip=SLIP):
+    all_trades, per = {}, {}
+    for t, tf_id, tinfo, tf, df in _frames(tickers or TICKERS, tfs or TFS):
+        kind = tinfo["kind"]
+        intraday = tf["interval"] != "1d"
+        for name, desc, labels in strategy_variants(df, kind):
+            full = A.simulate_trades(df, labels, kind, tf["horizon"], intraday, fee, slip, max_rows=10**9)
+            per.setdefault(name, {"desc": desc, "datasets": {}})
+            per[name]["datasets"][(t, tf_id)] = full["stats"]
+            bag = all_trades.setdefault(name, {"net": [], "gross": [], "cost": [], "wins": 0, "decided": 0, "closed": 0})
+            for row in full["rows"]:
+                if row["open"]:
+                    continue
+                bag["net"].append(row["net_pct"])
+                bag["gross"].append(row["gross_pct"])
+                bag["cost"].append(row["cost_pct"])
+                bag["closed"] += 1
+                if row["result_kind"] == "win":
+                    bag["wins"] += 1
+                if row["result_kind"] in ("win", "loss"):
+                    bag["decided"] += 1
     return per, all_trades
 
 
@@ -199,20 +204,7 @@ def pass_share(df, kind, fee=FEE, slip=SLIP):
 
 def _sweep_exits(tickers=None, tfs=None, stops=SWEEP_STOPS, targets=SWEEP_TARGETS):
     """Try other stop / target / horizon settings for base and trend rules."""
-    tickers = tickers or TICKERS
-    tfs = tfs or TFS
-    frames = []
-    for t in tickers:
-        for tf_id in tfs:
-            try:
-                tinfo = A.find_ticker(t)
-                tf = A.find_timeframe(tf_id)
-                df, _ = A.load_frame(tinfo["symbol"], tf)
-            except Exception:
-                continue
-            if df["score"].notna().sum() >= 60:
-                frames.append((t, tf_id, tinfo, tf, df))
-
+    frames = _frames(tickers or TICKERS, tfs or TFS)
     old_stop, old_target = A.STOP_ATR, A.TARGET_ATR
     rows = []
     try:
@@ -258,23 +250,30 @@ def _slice_stats(df, labels, kind, horizon, intraday, lo, hi, fee=FEE, slip=SLIP
     """Trades and stats for one slice of the bars, lo up to hi (hi not included).
 
     Trades that would close after hi stay open in this slice, so they are left out.
-    That keeps the early slice blind to the later bars.
+    That keeps the early slice blind to the later bars. The raw net of every closed
+    trade is kept too, so slices can be pooled without rounding drift.
     """
     part = df.iloc[lo:hi]
-    res = A.simulate_trades(part, labels[lo:hi], kind, horizon, intraday, fee, slip, max_rows=0)
+    res = A.simulate_trades(part, labels[lo:hi], kind, horizon, intraday, fee, slip, max_rows=10**9)
     st = res["stats"]
+    st["nets"] = [r["net_pct"] for r in res["rows"] if not r["open"]]
     st["from"] = A.fmt_time_short(df["time"].iloc[lo], intraday)
     st["to"] = A.fmt_time_short(df["time"].iloc[hi - 1], intraday)
     return st
 
 
 def walk_forward(df, rule, kind, horizon, intraday, folds=2, fee=FEE, slip=SLIP):
-    """Stats for one rule on each of folds equal parts of the bars.
+    """Stats for one named rule on each of folds equal parts of the bars."""
+    labels = dict((n, l) for n, _, l in strategy_variants(df, kind))[rule]
+    return walk_forward_labels(df, labels, kind, horizon, intraday, folds, fee, slip)
+
+
+def walk_forward_labels(df, labels, kind, horizon, intraday, folds=2, fee=FEE, slip=SLIP):
+    """Stats for one label series on each of folds equal parts of the bars.
 
     The parts start where the score first has a value, so each part has a warm-up
     behind it. Returns an empty list when the bars are too few to split.
     """
-    labels = dict((n, l) for n, _, l in strategy_variants(df, kind))[rule]
     valid = np.flatnonzero(df["score"].notna().to_numpy())
     lo = int(valid[0]) if len(valid) else 0
     n = len(df) - lo
@@ -291,20 +290,7 @@ def walk_forward(df, rule, kind, horizon, intraday, folds=2, fee=FEE, slip=SLIP)
 
 def _walk_forward(tickers=None, tfs=None, folds=2):
     """Print the walk-forward check: does the edge hold in the early and the late bars?"""
-    tickers = tickers or TICKERS
-    tfs = tfs or TFS
-    frames = []
-    for t in tickers:
-        for tf_id in tfs:
-            try:
-                tinfo = A.find_ticker(t)
-                tf = A.find_timeframe(tf_id)
-                df, _ = A.load_frame(tinfo["symbol"], tf)
-            except Exception:
-                continue
-            if df["score"].notna().sum() >= 60:
-                frames.append((t, tf_id, tinfo, tf, df))
-
+    frames = _frames(tickers or TICKERS, tfs or TFS)
     head = f"{'dataset':<12}{'rule':<14}" + "".join(f"{'net' + str(k + 1):>8}{'trd' + str(k + 1):>7}" for k in range(folds)) + f"{'same':>7}"
     print(f"\nWalk-forward check ({folds} parts of the record, oldest first, horizon in bars per timeframe):")
     print(head)
@@ -331,6 +317,46 @@ def _walk_forward(tickers=None, tfs=None, folds=2):
     print(f"Average net stayed above zero in every part for {kept} of {total} dataset-rule rows.")
 
 
+# Threshold sensitivity: is +3 the right BUY cut? Each cut runs on every dataset and
+# the trades are pooled, then split by the walk-forward parts. Stop and target stay as
+# the app has them (A.STOP_ATR, A.TARGET_ATR), and SELL stays an exit label only.
+THRESHOLDS = (2, 3, 4)
+
+
+def _avg_cell(nets):
+    """Net average and trade count, as table cells. A dash when there are no trades."""
+    return format("-" if not nets else format(float(np.mean(nets)), ".2f"), ">9") + format(len(nets), ">8")
+
+
+def _thresholds(tickers=None, tfs=None, folds=2):
+    """BUY at +2, +3 and +4, pooled over the tickers and timeframes, early and late bars."""
+    frames = _frames(tickers or TICKERS, tfs or TFS)
+    head = (f"{'buy at':<8}{'all net':>9}{'all trd':>8}"
+            + "".join(f"{'net' + str(k + 1):>9}{'trd' + str(k + 1):>8}" for k in range(folds))
+            + f"{'holds':>7}")
+    print(f"\nThreshold sensitivity ({folds} parts of the record, oldest first, pooled over "
+          f"{len(frames)} datasets, stop {A.STOP_ATR} ATR, target {A.TARGET_ATR} ATR):")
+    print(head)
+    print("-" * len(head))
+    held = 0
+    for thr in THRESHOLDS:
+        all_nets, parts = [], [[] for _ in range(folds)]
+        for t, tf_id, tinfo, tf, df in frames:
+            kind, intraday = tinfo["kind"], tf["interval"] != "1d"
+            labels = _labels(df["score"].to_numpy(float), buy_at=thr, sell_at=-thr)
+            full = A.simulate_trades(df, labels, kind, tf["horizon"], intraday, FEE, SLIP, max_rows=10**9)
+            all_nets += [r["net_pct"] for r in full["rows"] if not r["open"]]
+            for part, fold in zip(parts, walk_forward_labels(df, labels, kind, tf["horizon"], intraday, folds)):
+                part += fold["nets"]
+        ok = all(part and np.mean(part) > 0 for part in parts)
+        held += 1 if ok else 0
+        cells = _avg_cell(all_nets) + "".join(_avg_cell(part) for part in parts)
+        print(format(f"+{thr}", "<8") + cells + format("yes" if ok else "no", ">7"))
+    print("all = every dataset together on the full record. net = average net % per trade after costs, trd = closed trades.")
+    print("holds = yes when the pooled average net stayed above zero in every part. Few trades in a part say little.")
+    print(f"Above zero in every part for {held} of {len(THRESHOLDS)} BUY thresholds.")
+
+
 def _floats(text, default):
     """Read a comma separated list of numbers, or keep the default."""
     if not text:
@@ -344,12 +370,16 @@ def main(argv=None):
     parser.add_argument("--stops", help="stop in ATR units, comma separated (default 1,1.5,2)")
     parser.add_argument("--folds", type=int, default=2, help="parts of the record for the walk-forward check (default 2)")
     parser.add_argument("--walk-only", action="store_true", help="run only the walk-forward check")
+    parser.add_argument("--thresh-only", action="store_true", help="run only the threshold sensitivity check")
     args = parser.parse_args(argv)
     stops = _floats(args.stops, SWEEP_STOPS)
     targets = _floats(args.targets, SWEEP_TARGETS)
     folds = max(2, args.folds)
     if args.walk_only:
         _walk_forward(folds=folds)
+        return
+    if args.thresh_only:
+        _thresholds(folds=folds)
         return
     per, all_trades = run()
     names = list(per.keys())
@@ -372,6 +402,7 @@ def main(argv=None):
 
     _sweep_exits(stops=stops, targets=targets)
     _walk_forward(folds=folds)
+    _thresholds(folds=folds)
 
 
 if __name__ == "__main__":

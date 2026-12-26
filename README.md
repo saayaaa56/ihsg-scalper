@@ -52,7 +52,7 @@ Then open <http://127.0.0.1:8765> in a browser.
 
 ## Factor study result (25 Dec 2026)
 
-`study.py` runs the same spot simulation (long only: BUY entries only) over 6 tickers (IHSG, BMRI, BBCA, TLKM, ANTM, BBRI) × 4 timeframes (5m, 15m, 1h, 1d), fee 0.20% + slippage 0.05% per side, one-tick spread. Results below are from the spot-only version (25 Dec 2026). The exit sweep at the end uses stop 1.0–2.0 ATR and target 1.5–3.0 ATR by default; change them with `python study.py --targets 2,2.5 --stops 1.5`. Its `pass%` column is the share of BUY entries whose target is at least twice the round-trip cost, so a target of 2 ATR shows why 5-minute BUYs rarely pass the cost filter. The last table is the walk-forward check: it runs the base rule and the EMA 50 + ADX ≥ 20 rule on the early bars and on the late bars of each dataset, to show whether the edge survives. Change the number of parts with `--folds`.
+`study.py` runs the same spot simulation (long only: BUY entries only) over 6 tickers (IHSG, BMRI, BBCA, TLKM, ANTM, BBRI) × 4 timeframes (5m, 15m, 1h, 1d), fee 0.20% + slippage 0.05% per side, one-tick spread. Results below are from the spot-only version (25 Dec 2026). The exit sweep at the end uses stop 1.0–2.0 ATR and target 1.5–3.0 ATR by default; change them with `python study.py --targets 2,2.5 --stops 1.5`. Its `pass%` column is the share of BUY entries whose target is at least twice the round-trip cost, so a target of 2 ATR shows why 5-minute BUYs rarely pass the cost filter. The walk-forward check runs the base rule and the EMA 50 + ADX ≥ 20 rule on the early bars and on the late bars of each dataset, to show whether the edge survives. Change the number of parts with `--folds`. The threshold check tries BUY at +2, +3 and +4 with the current stop and target, pools every dataset, and splits the same way. Use `--thresh-only` to run just that check, or `--walk-only` for the walk-forward check alone.
 
 - Base score: 1,817 trades, net win rate 22.2%, average move **−0.09%**, average cost **0.81%**, average net **−0.90%**. Only 2 of 24 datasets had a positive average net (ANTM 1d +1.37%, IHSG 1d +0.61%); on intraday (5m/15m/1h) none of 18 did.
 - EMA 50 trend filter: average net −0.92%. ADX ≥ 20: −0.94%. ADX ≥ 25: −0.91%. S/R breakout ±2: −0.89%. EMA 50 + ADX ≥ 20: −0.95%. All three: −0.92%.
@@ -71,6 +71,20 @@ The last table in `study.py` asks a harder question: does a rule still work on b
 - The intraday loss is a little worse in the later part than in the early part on most datasets.
 
 The daily edge the factor study showed does not survive this split. Treat the intraday signal as a reading aid, not as a strategy that makes money after costs.
+
+### Threshold check (26 Dec 2026)
+
+Is +3 the right BUY cut? `python study.py --thresh-only` tries BUY at +2, +3 and +4 with the app's stop (1.2 ATR) and target (2.0 ATR), pools all 24 datasets, and splits the record in two the same way as the walk-forward check. The score is rounded, so +2 and +3 pick up many of the same trades.
+
+| BUY at | Full record | Early part | Late part | Holds? |
+|---|---|---|---|---|
+| +2 | −0.90% (2,095 trades) | −0.79% (1,019) | −1.00% (1,076) | no |
+| +3 | −0.90% (1,817) | −0.79% (885) | −1.01% (930) | no |
+| +4 | −1.03% (1,276) | −0.90% (601) | −1.15% (672) | no |
+
+No BUY threshold is above zero in both parts. A lower cut does not add edge: +2 fires on 278 more trades than +3 and the average net is the same, so the extra entries are as bad as the rest. A higher cut is worse. The late part is also worse than the early part at every cut, so the result does not improve with time either. The score level is not the problem: the entries have no edge before cost either.
+
+With `--folds 3` the loss grows part by part. At +3: −0.81% (607 trades), −0.85% (614), −1.07% (589). At +2: −0.77%, −0.90%, −1.05%. No cut is above zero in any part.
 
 ## Any ticker, watchlist and live updates
 
