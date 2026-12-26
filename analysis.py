@@ -532,6 +532,48 @@ def build_reasons(last: pd.Series, has_volume: bool) -> list[dict]:
 # Signal + spot plan
 # ---------------------------------------------------------------------------
 
+def no_score_signal(df: pd.DataFrame, tinfo: dict, tf: dict, intraday: bool,
+                    fee_pct: float = DEFAULT_FEE_PCT, slip_pct: float = DEFAULT_SLIP_PCT) -> dict:
+    """A WAIT card for a ticker with too few bars for the score (a new listing, for example).
+
+    The chart still loads. No levels are given, because the indicators that set them are
+    not ready yet.
+    """
+    close = float(df["close"].iloc[-1])
+    kind = tinfo["kind"]
+    n = len(df)
+    return {
+        "label": "WAIT",
+        "score": 0,
+        "max_score": 10,
+        "buy_at": BUY_AT,
+        "sell_at": SELL_AT,
+        "mode": "spot",
+        "side": "wait",
+        "entry": float(round_level(close, kind)),
+        "stop": None,
+        "target": None,
+        "risk": None,
+        "reward": None,
+        "risk_pct": None,
+        "reward_pct": None,
+        "rr": None,
+        "atr": None,
+        "cost_pct": round(cost_pct_at(close, kind, fee_pct, slip_pct), 3),
+        "target_pct": None,
+        "cost_blocked": False,
+        "filter_note": None,
+        "summary": f"No signal yet: the score needs about 55 {tf['long']} bars and this ticker has {n}.",
+        "trade_note": (
+            "Wait. There is not enough price history on this timeframe for the indicators. "
+            "Try a shorter timeframe, or a stock with a longer history. The chart still shows the bars Yahoo has."
+        ),
+        "plan_note": "No levels yet, because the indicators are not ready.",
+        "reasons": [],
+        "signal_time": fmt_time_full(df["time"].iloc[-1], intraday),
+    }
+
+
 def build_signal(
     df: pd.DataFrame, li: int, tinfo: dict, tf: dict, intraday: bool, has_volume: bool,
     fee_pct: float = DEFAULT_FEE_PCT, slip_pct: float = DEFAULT_SLIP_PCT,
@@ -1106,15 +1148,19 @@ def analyze(ticker_id: str, tf_id: str, fee_pct=None, slip_pct=None, light: bool
     kind = tinfo["kind"]
 
     valid_idx = df.index[df["score"].notna()]
-    if len(valid_idx) == 0 or len(df) < 55:
+    if len(df) < 3:
         raise FetchError(
-            f"Not enough bars for {tinfo['name']} on {tf['label']} bars ({len(df)} bars loaded). "
-            "Choose a longer timeframe."
+            f"Yahoo returned only {len(df)} bar(s) for {tinfo['name']} on {tf['label']} bars, "
+            "so there is nothing to draw. Try another timeframe."
         )
-    li = int(valid_idx[-1])
+    # A new listing, or a code Yahoo has little data for, can have too few bars for the
+    # score. Show the chart and a WAIT card that says why, instead of an error.
+    ready = len(valid_idx) > 0
+    li = int(valid_idx[-1]) if ready else len(df) - 1
     has_volume = bool(df["has_volume"].iloc[li])
 
-    signal = build_signal(df, li, tinfo, tf, intraday, has_volume, fee, slip)
+    signal = (build_signal(df, li, tinfo, tf, intraday, has_volume, fee, slip)
+              if ready else no_score_signal(df, tinfo, tf, intraday, fee, slip))
     last = df.iloc[li]
     market = market_status()
 
@@ -1195,6 +1241,12 @@ def analyze(ticker_id: str, tf_id: str, fee_pct=None, slip_pct=None, light: bool
         f"{tf['retention']} This page loaded {len(df):,} bars, from {fmt_time_full(start_dt, intraday)} "
         f"to {fmt_time_full(end_dt, intraday)}."
     )
+    if not ready:
+        note = (
+            f"Signal timeframe: {tf['long']} bars{'' if intraday else ' (end-of-day)'}. "
+            f"The score is not ready: it needs about 55 bars and Yahoo has {len(df)} for this ticker. "
+            f"The chart shows the bars that exist. Try a shorter timeframe, or a stock with more history."
+        )
     if not intraday:
         note += " Daily bars are not intraday data. Use them for swing or spot context; short-term spot entries need a shorter timeframe."
     if market["open"] and intraday:

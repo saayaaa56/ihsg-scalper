@@ -266,9 +266,9 @@ function renderSignal(d) {
   $("#lv-entry").textContent = priceText(s.entry, k);
   $("#lv-stop").textContent = priceText(s.stop, k);
   $("#lv-target").textContent = priceText(s.target, k);
-  $("#lv-risk").textContent = `${fmtNum(s.risk_pct, 2)}% · ${priceText(s.risk, k)}`;
-  $("#lv-reward").textContent = `${fmtPct(s.reward_pct)} · ${priceText(s.reward, k)}`;
-  $("#lv-rr").textContent = `${fmtNum(s.rr, 2)} : 1`;
+  $("#lv-risk").textContent = isNum(s.risk_pct) ? `${fmtNum(s.risk_pct, 2)}% · ${priceText(s.risk, k)}` : "–";
+  $("#lv-reward").textContent = isNum(s.reward_pct) ? `${fmtPct(s.reward_pct)} · ${priceText(s.reward, k)}` : "–";
+  $("#lv-rr").textContent = isNum(s.rr) ? `${fmtNum(s.rr, 2)} : 1` : "–";
   $("#plan-note").textContent = s.plan_note;
   $("#trade-note").textContent = s.trade_note;
 }
