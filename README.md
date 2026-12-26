@@ -52,7 +52,7 @@ Then open <http://127.0.0.1:8765> in a browser.
 
 ## Factor study result (25 Dec 2026)
 
-`study.py` runs the same spot simulation (long only: BUY entries only) over 6 tickers (IHSG, BMRI, BBCA, TLKM, ANTM, BBRI) × 4 timeframes (5m, 15m, 1h, 1d), fee 0.20% + slippage 0.05% per side, one-tick spread. Results below are from the spot-only version (25 Dec 2026).
+`study.py` runs the same spot simulation (long only: BUY entries only) over 6 tickers (IHSG, BMRI, BBCA, TLKM, ANTM, BBRI) × 4 timeframes (5m, 15m, 1h, 1d), fee 0.20% + slippage 0.05% per side, one-tick spread. Results below are from the spot-only version (25 Dec 2026). The exit sweep at the end uses stop 1.0–2.0 ATR and target 1.5–3.0 ATR by default; change them with `python study.py --targets 2,2.5 --stops 1.5`. Its `pass%` column is the share of BUY entries whose target is at least twice the round-trip cost, so a target of 2 ATR shows why 5-minute BUYs rarely pass the cost filter.
 
 - Base score: 1,817 trades, net win rate 22.2%, average move **−0.09%**, average cost **0.81%**, average net **−0.90%**. Only 2 of 24 datasets had a positive average net (ANTM 1d +1.37%, IHSG 1d +0.61%); on intraday (5m/15m/1h) none of 18 did.
 - EMA 50 trend filter: average net −0.92%. ADX ≥ 20: −0.94%. ADX ≥ 25: −0.91%. S/R breakout ±2: −0.89%. EMA 50 + ADX ≥ 20: −0.95%. All three: −0.92%.

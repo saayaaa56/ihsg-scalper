@@ -9,6 +9,7 @@ This is a research helper. The app does not call it.
 """
 from __future__ import annotations
 
+import argparse
 import sys
 
 import numpy as np
@@ -18,6 +19,11 @@ import analysis as A
 TICKERS = ["IHSG", "BMRI", "BBCA", "TLKM", "ANTM", "BBRI"]
 TFS = ["5m", "15m", "1h", "1d"]
 FEE, SLIP = A.DEFAULT_FEE_PCT, A.DEFAULT_SLIP_PCT
+
+# Exit sweep settings. Change them from the command line, for example:
+#   python study.py --targets 2,2.5,3 --stops 1.5
+SWEEP_STOPS = (1.0, 1.5, 2.0)
+SWEEP_TARGETS = (1.5, 2.0, 3.0)
 
 
 def _labels(score, buy_ok=None, sell_ok=None, buy_at=3, sell_at=-3):
@@ -171,7 +177,27 @@ def _summary(per, all_trades, names, keys=None, title=""):
               f"{sum((s.get('avg_pct') or 0.0) * s['closed'] for s in closed):>9.1f}{pos:>5}/{len(closed):<2}")
 
 
-def _sweep_exits(tickers=None, tfs=None):
+def pass_share(df, kind, fee=FEE, slip=SLIP):
+    """Share of BUY entries where the target is at least twice the cost filter's cost.
+
+    The target is A.TARGET_ATR x ATR, so the caller sets that value first. This uses
+    the same rule as the app, but counts every BUY entry, even one that fires while a
+    trade is open. The app counts only the BUYs that would open a trade.
+    """
+    close = df["close"].to_numpy(float)
+    atr = df["atr"].to_numpy(float)
+    spread = np.array([A.spread_cost(float(c), kind) for c in close])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        target = A.TARGET_ATR * atr / close * 100.0
+        cost = 2.0 * (fee + slip) + spread / close * 100.0
+    buy = df["label"].to_numpy(object) == "BUY"
+    rises = buy & ~np.concatenate(([False], buy[:-1]))
+    ok = np.isfinite(target) & (target >= 2.0 * cost)
+    n = int(rises.sum())
+    return float((rises & ok).sum()) / n if n else 0.0
+
+
+def _sweep_exits(tickers=None, tfs=None, stops=SWEEP_STOPS, targets=SWEEP_TARGETS):
     """Try other stop / target / horizon settings for base and trend rules."""
     tickers = tickers or TICKERS
     tfs = tfs or TFS
@@ -190,11 +216,13 @@ def _sweep_exits(tickers=None, tfs=None):
     old_stop, old_target = A.STOP_ATR, A.TARGET_ATR
     rows = []
     try:
-        for stop_atr in (1.0, 1.5, 2.0):
-            for target_atr in (1.5, 2.0, 3.0):
+        for stop_atr in stops:
+            for target_atr in targets:
                 if target_atr <= stop_atr:
                     continue
                 A.STOP_ATR, A.TARGET_ATR = stop_atr, target_atr
+                # Share of BUY entries the cost filter keeps at this target.
+                share = np.mean([pass_share(df, tinfo["kind"]) for _, _, tinfo, _, df in frames]) * 100.0
                 for rule in ("base", "trend_adx20"):
                     for hor_mult in (1, 2):
                         net, gross, cost, ds_net = [], [], [], {}
@@ -210,17 +238,31 @@ def _sweep_exits(tickers=None, tfs=None):
                         if net:
                             rows.append((np.mean(net), np.mean(gross), np.mean(cost), len(net),
                                          f"{rule} stop{stop_atr} tgt{target_atr} horx{hor_mult}",
-                                         sum(1 for v in ds_net.values() if v > 0), len(ds_net)))
+                                         sum(1 for v in ds_net.values() if v > 0), len(ds_net), share))
     finally:
         A.STOP_ATR, A.TARGET_ATR = old_stop, old_target
     rows.sort(reverse=True)
     print("\nExit setting sweep (pooled, all datasets):")
-    print(f"{'setting':<36}{'trades':>7}{'avgGross':>10}{'avgCost':>9}{'avgNet':>8}{'ds+':>8}")
-    for avg_net, avg_g, avg_c, n, name, pos, cnt in rows[:15]:
-        print(f"{name:<36}{n:>7}{avg_g:>10.2f}{avg_c:>9.2f}{avg_net:>8.2f}{pos:>5}/{cnt:<2}")
+    print(f"{'setting':<36}{'trades':>7}{'avgGross':>10}{'avgCost':>9}{'avgNet':>8}{'ds+':>8}{'pass%':>7}")
+    for avg_net, avg_g, avg_c, n, name, pos, cnt, share in rows[:15]:
+        print(f"{name:<36}{n:>7}{avg_g:>10.2f}{avg_c:>9.2f}{avg_net:>8.2f}{pos:>5}/{cnt:<2}{share:>7.1f}")
+    print("pass% is the share of BUY entries whose target is at least twice the cost.")
 
 
-def main():
+def _floats(text, default):
+    """Read a comma separated list of numbers, or keep the default."""
+    if not text:
+        return default
+    return tuple(float(v) for v in text.replace(" ", "").split(",") if v)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Factor study for the IHSG spot signal.")
+    parser.add_argument("--targets", help="target in ATR units, comma separated (default 1.5,2,3)")
+    parser.add_argument("--stops", help="stop in ATR units, comma separated (default 1,1.5,2)")
+    args = parser.parse_args(argv)
+    stops = _floats(args.stops, SWEEP_STOPS)
+    targets = _floats(args.targets, SWEEP_TARGETS)
     per, all_trades = run()
     names = list(per.keys())
     print(f"\nCosts per trade: fee {FEE}% x2 + slippage {SLIP}% x2 + spread.")
@@ -240,7 +282,7 @@ def main():
             line += f"{('-' if v is None else f'{v:.2f}'):>12}"
         print(line)
 
-    _sweep_exits()
+    _sweep_exits(stops=stops, targets=targets)
 
 
 if __name__ == "__main__":
