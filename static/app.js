@@ -316,6 +316,14 @@ function renderHistory(d) {
     `Cost per round trip: ${fmtNum(perTrade, 2)}% total = broker fee ${fmtNum(st.fee_cost_pct, 2)}% (${fmtNum(st.fee_pct, 2)}% × 2 sides) ` +
     `+ slippage ${fmtNum(st.slip_cost_pct, 2)}% (${fmtNum(st.slip_pct, 2)}% × 2 sides) + bid/ask spread ${fmtNum(spreadPct, 2)}% (1 tick).`;
 
+  // Share of BUY entries the cost filter keeps: the trades taken out of the entries
+  // that would have opened a trade.
+  const entries = Number(st.buy_entries) || 0;
+  const kept = Number(st.trades_taken) || 0;
+  const keptText = entries
+    ? `${kept} of ${entries} (${fmtNum((kept / entries) * 100, 1)}%)`
+    : "–";
+
   const statRows = [
     ["Closed signals", String(st.closed), ""],
     ["Net win rate", isNum(st.win_rate) ? fmtNum(st.win_rate, 1) + "%" : "–", ""],
@@ -326,17 +334,15 @@ function renderHistory(d) {
     ["Best net trade", fmtPct(st.best_pct), toneOf(st.best_pct)],
     ["Worst net trade", fmtPct(st.worst_pct), toneOf(st.worst_pct)],
     ["Wins turned to loss by cost", String(st.flipped_by_cost), ""],
+    ["BUYs kept by cost filter", keptText, ""],
     ["BUYs skipped by cost filter", String(st.blocked_by_cost ?? 0), ""],
   ];
   const warn = $("#history-warn");
   if (st.few_trades) {
     const n = Number(st.closed) || 0;
-    const skipped = Number(st.blocked_by_cost) || 0;
     warn.textContent =
-      `Small sample: only ${n} closed trade${n === 1 ? "" : "s"} passed the cost filter` +
-      (isNum(st.buy_entries) ? ` out of ${st.buy_entries} BUY entries` : "") +
-      (skipped ? ` (${skipped} skipped)` : "") +
-      `. Below ${st.min_trades} trades the win rate and the averages say little. Do not read a pattern into them.`;
+      `Small sample: only ${n} closed trade${n === 1 ? "" : "s"} passed the cost filter. ` +
+      `Below ${st.min_trades} trades the win rate and the averages say little. Do not read a pattern into them.`;
     warn.classList.remove("hidden");
   } else {
     warn.classList.add("hidden");
