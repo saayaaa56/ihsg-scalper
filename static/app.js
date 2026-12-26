@@ -334,7 +334,7 @@ function renderHistory(d) {
     const skipped = Number(st.blocked_by_cost) || 0;
     warn.textContent =
       `Small sample: only ${n} closed trade${n === 1 ? "" : "s"} passed the cost filter` +
-      (isNum(st.candidate_buys) ? ` out of ${st.candidate_buys} BUY entries` : "") +
+      (isNum(st.buy_entries) ? ` out of ${st.buy_entries} BUY entries` : "") +
       (skipped ? ` (${skipped} skipped)` : "") +
       `. Below ${st.min_trades} trades the win rate and the averages say little. Do not read a pattern into them.`;
     warn.classList.remove("hidden");

@@ -724,7 +724,7 @@ def simulate_trades(
     times = df["time"].array
     n = len(df)
     trades: list[Trade] = []  # bar numbers, not time strings: rows are built at the end
-    skipped_n = 0  # BUY entries the cost filter removed, counted only while flat
+    lost_trades = 0  # trades the cost filter removed: BUYs counted only while flat
     busy_until = -1  # last bar of a trade or of a counted lost trade
     i = 0
     prev_lab = None  # label of the previous bar; a trade opens only when the label changes to BUY
@@ -734,7 +734,7 @@ def simulate_trades(
         if lab != "BUY" or lab == prev_lab:
             if skipped is not None and skipped[i] and i > busy_until:
                 # No trade is open here, so this BUY would have opened one.
-                skipped_n += 1
+                lost_trades += 1
                 atr_skip = float(atrs[i]) if np.isfinite(atrs[i]) else 0.0
                 stop_skip, target_skip = entry_levels(float(closes[i]), atr_skip, kind)
                 exit_skip, _, _ = find_exit(highs, lows, closes, i, stop_skip, target_skip, horizon)
@@ -804,8 +804,10 @@ def simulate_trades(
         "slip_cost_pct": round(2.0 * slip_pct, 3),
         "spread_cost_pct": round(sum(spread_pcts) / len(spread_pcts), 3) if spread_pcts else None,
         "total_net_pct": round(sum(net), 1) if net else None,
-        "blocked_by_cost": int(skipped_n),
-        "filtered_buys": len(trades),
+        # BUY entries that passed the filter and became trades (closed or still open).
+        "trades_taken": len(trades),
+        # Trades the cost filter removed: the BUY entries that are really lost.
+        "blocked_by_cost": int(lost_trades),
     }
 
     # Time strings are made here only for the rows the page shows.
@@ -860,7 +862,9 @@ def build_history(
     skipped = rises & ~ok
     out = simulate_trades(df, kept, kind, horizon, intraday, fee_pct, slip_pct, max_rows, skipped=skipped)
     st = out["stats"]
-    st["candidate_buys"] = int(st["filtered_buys"] + st["blocked_by_cost"])
+    # All BUY entries that would have opened a trade, before the filter split them
+    # into the trades taken and the trades lost.
+    st["buy_entries"] = int(st["trades_taken"] + st["blocked_by_cost"])
     st["min_trades"] = MIN_TRADES_FOR_WIN_RATE
     st["few_trades"] = bool(st["closed"] < MIN_TRADES_FOR_WIN_RATE)
     return out
