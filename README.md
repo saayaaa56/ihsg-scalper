@@ -29,7 +29,13 @@ Then open <http://127.0.0.1:8765> in a browser.
 - No API key, no signup, no database. The app only calls Yahoo Finance.
 - When `$PORT` is set, the app listens on that port and on `0.0.0.0`, as a web host expects.
 
-## Deploy on Render (free)
+## Deploy on Railway or Render
+
+Railway runs this app now, from the `Procfile` (`web: python app.py`) and the `$PORT` that Railway sets. The free plan is a trial: $5 of usage or 30 days. The app sleeps when nobody visits.
+
+Render needs a credit card to verify your identity, so use Render only if you are fine with that.
+
+### Deploy on Render
 
 The app is a small Python server, so a static host such as Netlify cannot run it. Render's free web service can:
 
