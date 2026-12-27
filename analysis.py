@@ -37,6 +37,8 @@ MAX_HISTORY_ROWS = 12
 MIN_TRADES_FOR_WIN_RATE = 10
 # Most points sent to the browser for the equity curve; long records are sampled down.
 MAX_EQUITY_POINTS = 240
+# A daily bar with less turnover than this is easy to enter and hard to leave.
+MIN_DAILY_VOLUME = 1_000_000
 
 # Trading cost settings for the signal history (all in percent, per side unless noted)
 DEFAULT_FEE_PCT = 0.20   # broker fee, one side (buy or sell); a round trip pays it twice
@@ -567,7 +569,7 @@ def no_score_signal(df: pd.DataFrame, tinfo: dict, tf: dict, intraday: bool,
         "filter_note": None,
         "summary": f"No signal yet: the score needs {SCORE_MIN_BARS} {tf['long']} bars and this ticker has {n}.",
         "trade_note": (
-            "Wait. There is not enough price history on this timeframe for the indicators. "
+            "WAIT means hold. There is not enough price history on this timeframe for the indicators. "
             "Try a shorter timeframe, or a stock with a longer history."
         ),
         "plan_note": "No levels yet, because the indicators are not ready.",
@@ -582,9 +584,11 @@ def build_signal(
 ) -> dict:
     """Build the BUY / SELL / WAIT signal and a spot-only plan.
 
-    Spot means you buy with your own cash, hold the shares, then sell them. A SELL label
-    is an exit signal for shares you already hold: sell near the entry price, with the
-    expected downside as the target.
+    Spot means you buy with your own cash, hold the shares, then sell them.
+    BUY = buy now. WAIT = hold. SELL = sell now, because you hold the shares.
+    Entry is the price where you get in. The stop loss is the price where you get
+    out when the price falls. The target is the price where you take profit when
+    the price rises.
 
     A BUY becomes WAIT when the 2 x ATR target is smaller than twice the round-trip
     cost. Such a trade loses money even when the target is hit.
@@ -601,24 +605,30 @@ def build_signal(
     if not math.isfinite(atr) or atr <= 0:
         atr = max(close * 0.005, step)
 
-    if label == "SELL":
-        # Exit levels for shares you hold: stop above (cancels the sell idea), target below (downside).
-        stop = max(round_level(entry + STOP_ATR * atr, kind, "up"), entry + step)
-        target = min(round_level(entry - TARGET_ATR * atr, kind, "down"), entry - step)
-        side = "exit"
-    else:
-        # BUY plan, and the reference plan for WAIT. Same levels as the history trades.
-        stop, target = entry_levels(entry, atr, kind)
-        side = "buy" if label == "BUY" else "wait"
-
-    risk = abs(entry - stop)
-    reward = abs(target - entry)
     cost_pct = cost_pct_at(close, kind, fee_pct, slip_pct)
     target_pct = target_pct_at(close, atr)
     # Ask the same function the signal history asks, so the card and the trades agree.
     cost_blocked = label == "BUY" and not target_ok(close, atr, kind, fee_pct, slip_pct)
     if cost_blocked:
-        label, side = "WAIT", "wait"
+        label = "WAIT"
+
+    if label == "SELL":
+        # Sell now. You exit at the current price, so no stop loss and no target apply.
+        stop = target = None
+        side = "sell"
+    else:
+        # Buy plan, and the reference plan for WAIT. Stop below, target above.
+        stop, target = entry_levels(entry, atr, kind)
+        side = "buy" if label == "BUY" else "hold"
+
+    if stop is None:
+        risk = reward = risk_pct = reward_pct = rr = None
+    else:
+        risk = abs(entry - stop)
+        reward = abs(target - entry)
+        risk_pct = round(risk / entry * 100, 2) if entry else 0.0
+        reward_pct = round(reward / entry * 100, 2) if entry else 0.0
+        rr = round(reward / risk, 2) if risk else 0.0
     row = last.copy()
     row["macd_hist_prev"] = float(df["macd_hist"].iloc[li - 1]) if li > 0 else float(last["macd_hist"])
     if not math.isfinite(float(row["macd_hist_prev"])):
@@ -643,25 +653,25 @@ def build_signal(
     elif label == "BUY":
         summary = f"Buy side has the edge on {tf['long']} bars: {n_bull} factors point up, {n_bear} point down."
         trade_note = (
-            "Spot plan: buy the shares with your own cash. "
-            "Sell if price falls to the stop loss. Take profit at the target. "
-            "If price moves your way, move the stop up to protect profit."
+            "BUY means buy now with your own cash. Entry is the price you buy at. "
+            "Sell if the price falls to the stop loss. Take profit at the target. "
+            "If the price moves your way, move the stop up to protect profit."
         )
-        plan_note = "Levels for a spot buy: buy near the entry price, then sell later at the target or the stop."
+        plan_note = "Buy plan: entry = price you buy at, stop loss = exit below, target = take profit above."
     elif label == "SELL":
         summary = f"Sell side has the edge on {tf['long']} bars: {n_bear} factors point down, {n_bull} point up."
         trade_note = (
-            "SELL means sell the shares you hold or stay out. "
-            "The target is the expected downside. The stop is above the current price."
+            "SELL means sell now. You hold the shares, so sell them at the current price. "
+            "If you hold no shares, stay out."
         )
-        plan_note = "Exit levels for shares you already hold: sell near the entry price. Target = expected downside, stop = price that cancels the sell idea."
+        plan_note = "Sell now at this price. No stop loss and no target are set, because you exit at once."
     else:
         summary = f"No clear edge on {tf['long']} bars: {n_bull} factors point up, {n_bear} point down."
         trade_note = (
-            "Wait. Keep your cash until the score reaches +3 (BUY). "
-            "A SELL label means sell the shares you already hold."
+            "WAIT means hold. If you hold shares, keep them. If you hold no shares, stay out. "
+            "Buy only when the label turns BUY."
         )
-        plan_note = "Reference levels if a BUY signal forms (spot buy)."
+        plan_note = "Reference levels for a buy: entry, stop loss below, target above. They apply when the label turns BUY."
 
     return {
         "label": label,
@@ -672,13 +682,13 @@ def build_signal(
         "mode": "spot",
         "side": side,
         "entry": float(entry),
-        "stop": float(stop),
-        "target": float(target),
-        "risk": float(risk),
-        "reward": float(reward),
-        "risk_pct": round(risk / entry * 100, 2) if entry else 0.0,
-        "reward_pct": round(reward / entry * 100, 2) if entry else 0.0,
-        "rr": round(reward / risk, 2) if risk else 0.0,
+        "stop": float(stop) if stop is not None else None,
+        "target": float(target) if target is not None else None,
+        "risk": float(risk) if risk is not None else None,
+        "reward": float(reward) if reward is not None else None,
+        "risk_pct": risk_pct,
+        "reward_pct": reward_pct,
+        "rr": rr,
         "atr": round(atr, 4),
         "cost_pct": round(cost_pct, 3),
         "target_pct": round(target_pct, 2),
@@ -1117,14 +1127,26 @@ def load_frame(symbol: str, tf: dict) -> tuple[pd.DataFrame, dict]:
     with _LOCK:
         hit = _CACHE.get(key)
         if hit and now - hit[0] < _CACHE_TTL:
-            return hit[1], hit[2]
-    result = _fetch_yahoo(symbol, tf["interval"], tf["range"])
+            return hit[1], dict(hit[2])
+    try:
+        result = _fetch_yahoo(symbol, tf["interval"], tf["range"])
+    except FetchError:
+        # Yahoo is down or timed out. An old copy is better than no chart: return it
+        # with a stale flag, and the page says the data may be old.
+        with _LOCK:
+            hit = _CACHE.get(key)
+        if hit:
+            info = dict(hit[2])
+            info["stale"] = True
+            return hit[1], info
+        raise
     df, info = _clean_bars(result)
     df = add_indicators(df)
     df = add_score(df)
+    info["stale"] = False
     with _LOCK:
         _CACHE[key] = (time.time(), df, info)
-    return df, info
+    return df, dict(info)
 
 
 def _series(s: pd.Series, digits: int = 4) -> list:
@@ -1162,6 +1184,22 @@ def analyze(ticker_id: str, tf_id: str, fee_pct=None, slip_pct=None, light: bool
 
     signal = (build_signal(df, li, tinfo, tf, intraday, has_volume, fee, slip)
               if ready else no_score_signal(df, tinfo, tf, intraday, fee, slip))
+    liquidity = None
+    if kind == "stock" and has_volume and tf["id"] == "1d":
+        window = df["volume"].iloc[max(0, li - 19):li + 1]
+        avg_vol = float(window.mean())
+        low = avg_vol < MIN_DAILY_VOLUME
+        liquidity = {
+            "avg_volume": int(avg_vol),
+            "low": bool(low),
+            "text": (
+                f"Low liquidity: average daily volume is {avg_vol:,.0f} shares, below "
+                f"{MIN_DAILY_VOLUME:,}. It can be hard to sell without moving the price."
+                if low else
+                f"Liquidity is fine: average daily volume is {avg_vol:,.0f} shares."
+            ),
+        }
+    signal["liquidity"] = liquidity
     last = df.iloc[li]
     market = market_status()
 
@@ -1282,6 +1320,9 @@ def analyze(ticker_id: str, tf_id: str, fee_pct=None, slip_pct=None, light: bool
         "cost_defaults": {"fee_pct": DEFAULT_FEE_PCT, "slip_pct": DEFAULT_SLIP_PCT},
         "market": market,
         "timeframe_note": note,
+        "last_bar_iso": end_dt.isoformat(),
+        "data_age_min": round(max(0.0, (datetime.now(WIB) - end_dt).total_seconds() / 60.0), 1),
+        "stale": bool(info.get("stale")),
         "source": "Yahoo Finance chart data (free, no API key)",
         "fetched_at": time.strftime("%H:%M:%S"),
     }
@@ -1342,7 +1383,7 @@ def _yahoo_crumb(force: bool = False) -> str:
 
 
 def _fetch_quote_summary(symbol: str) -> dict:
-    modules = "summaryDetail,financialData,defaultKeyStatistics,price,assetProfile"
+    modules = "summaryDetail,financialData,defaultKeyStatistics,price,assetProfile,calendarEvents"
     last_err = "no data"
     for attempt in (0, 1):
         crumb = _yahoo_crumb(force=attempt == 1)
@@ -1386,6 +1427,18 @@ def _fval(node):
 
 def _fnum(section, key):
     return _fval(section.get(key)) if isinstance(section, dict) else None
+
+
+def _event_date(node):
+    """Turn a Yahoo date wrapper into (text, days from today) in WIB."""
+    raw = _fval(node)
+    if raw is None:
+        return None, None
+    try:
+        dt = datetime.fromtimestamp(raw, tz=timezone.utc).astimezone(WIB)
+    except (OverflowError, OSError, ValueError):
+        return None, None
+    return dt.strftime("%d %b %Y"), (dt.date() - datetime.now(WIB).date()).days
 
 
 def _money(v, digits: int = 2) -> str:
@@ -1594,6 +1647,12 @@ def fundamentals(ticker_id: str) -> dict:
     ks = data.get("defaultKeyStatistics") or {}
     pr = data.get("price") or {}
     ap = data.get("assetProfile") or {}
+    cal = data.get("calendarEvents") or {}
+    ex_div, ex_days = _event_date(cal.get("exDividendDate"))
+    earn_node = (cal.get("earnings") or {}).get("earningsDate")
+    earn, earn_days = (None, None)
+    if isinstance(earn_node, list) and earn_node:
+        earn, earn_days = _event_date(earn_node[0])
 
     sector = str(ap.get("sector") or "")
     industry = str(ap.get("industry") or "")
@@ -1711,6 +1770,31 @@ def fundamentals(ticker_id: str) -> dict:
             f"the fair value estimate of {_money(valuation['fair'])}."
         )
 
+    near: list[str] = []
+    if ex_days is not None and 0 <= ex_days <= 7:
+        near.append(f"ex-dividend on {ex_div} ({ex_days} day{'s' if ex_days != 1 else ''} away)")
+    if earn_days is not None and 0 <= earn_days <= 7:
+        near.append(f"earnings on {earn} ({earn_days} day{'s' if earn_days != 1 else ''} away)")
+    if near:
+        events = {
+            "near": True,
+            "text": "Corporate action nearby: " + "; ".join(near) + ". The price can gap around this date.",
+            "ex_dividend": ex_div, "ex_dividend_days": ex_days,
+            "earnings": earn, "earnings_days": earn_days,
+        }
+    elif ex_div or earn:
+        events = {
+            "near": False, "text": "No dividend or earnings date in the next 7 days.",
+            "ex_dividend": ex_div, "ex_dividend_days": ex_days,
+            "earnings": earn, "earnings_days": earn_days,
+        }
+    else:
+        events = {
+            "near": False, "text": "No corporate action calendar for this stock.",
+            "ex_dividend": None, "ex_dividend_days": None,
+            "earnings": None, "earnings_days": None,
+        }
+
     out = {
         "available": True,
         "ticker": ticker,
@@ -1719,6 +1803,7 @@ def fundamentals(ticker_id: str) -> dict:
         "label": label,
         "verdict": verdict,
         "valuation": valuation,
+        "events": events,
         "factors": factors,
         "rows": rows,
         "source": "Yahoo Finance quoteSummary (free, may be delayed)",

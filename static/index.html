@@ -59,6 +59,9 @@
         <label class="live-toggle" title="Load new prices again every 20 seconds">
           <input type="checkbox" id="auto-refresh" checked> Auto-refresh 20 s
         </label>
+        <label class="live-toggle" title="Check a longer timeframe before you act on this signal">
+          <input type="checkbox" id="mtf-confirm"> Confirm with longer TF
+        </label>
       </div>
       <div class="live-status" id="live-status" role="status">Loading market status…</div>
       <div class="timeframe-note" id="timeframe-note">Loading…</div>
@@ -79,6 +82,7 @@
               <span><i style="background:#42a5f5"></i>EMA 21</span>
               <span><i style="background:#c084fc"></i>EMA 50</span>
               <span><i class="band"></i>Bollinger 20, 2</span>
+              <span><i style="background:#e6edf3"></i>Entry</span>
               <span><i style="background:#26a69a"></i>Target</span>
               <span><i style="background:#ef5350"></i>Stop</span>
             </div>
@@ -203,8 +207,11 @@
           </div>
           <p class="summary" id="signal-summary"></p>
           <p class="filter-note hidden" id="signal-filter"></p>
+          <p class="filter-note hidden" id="signal-liquidity"></p>
+          <p class="filter-note hidden" id="signal-stale"></p>
+          <p class="filter-note hidden" id="signal-mtf"></p>
           <div class="levels">
-            <div class="level"><span>Entry</span><b id="lv-entry">–</b></div>
+            <div class="level"><span id="lv-entry-label">Entry</span><b id="lv-entry">–</b></div>
             <div class="level stop"><span>Stop loss</span><b id="lv-stop">–</b></div>
             <div class="level target"><span>Target</span><b id="lv-target">–</b></div>
           </div>
@@ -227,6 +234,49 @@
           <dl class="values" id="values"></dl>
         </section>
 
+        <section class="card pos-card">
+          <div class="card-head">
+            <div>
+              <h2>Position size</h2>
+              <p class="muted">How many lots fit your risk. Spot only: your own cash.</p>
+            </div>
+          </div>
+          <div class="pos-grid">
+            <label class="cost-field"><span>Capital (Rp)</span><input type="number" id="pos-capital" min="0" step="100000" inputmode="numeric"></label>
+            <label class="cost-field"><span>Risk per trade %</span><input type="number" id="pos-risk" min="0.1" max="100" step="0.1" inputmode="decimal"></label>
+          </div>
+          <div class="pos-out" id="pos-out">–</div>
+        </section>
+
+        <section class="card journal-card">
+          <div class="card-head">
+            <div>
+              <h2>Trade journal</h2>
+              <p class="muted">Saved in this browser only.</p>
+            </div>
+            <button type="button" class="btn-refresh" id="journal-add">+ Log this signal</button>
+          </div>
+          <div class="pos-grid">
+            <label class="cost-field"><span>Daily loss limit (Rp)</span><input type="number" id="j-loss-limit" min="0" step="100000" inputmode="numeric"></label>
+            <label class="cost-field"><span>Max drawdown %</span><input type="number" id="j-dd-limit" min="0" max="100" step="1" inputmode="decimal"></label>
+          </div>
+          <div class="factor-verdict bad hidden" id="journal-alert"></div>
+          <div class="stats" id="journal-stats"></div>
+          <div class="table-wrap">
+            <table class="history-table journal-table">
+              <thead>
+                <tr>
+                  <th>Date</th><th>Stock</th><th>TF</th><th>Signal</th>
+                  <th class="num">Entry</th><th class="num">Stop</th><th class="num">Target</th>
+                  <th class="num">P/L Rp</th><th></th>
+                </tr>
+              </thead>
+              <tbody id="journal-body"></tbody>
+            </table>
+          </div>
+          <p class="cost-note" id="journal-note"></p>
+        </section>
+
         <section class="card fund-card">
           <div class="card-head">
             <div>
@@ -236,6 +286,7 @@
           </div>
           <div class="factor-verdict" id="fund-verdict" role="status">Loading fundamental data…</div>
           <div class="val-line" id="fund-value"></div>
+          <p class="filter-note hidden" id="fund-events"></p>
           <dl class="values" id="fund-values"></dl>
         </section>
       </aside>
@@ -245,16 +296,16 @@
       <div class="foot-card">
         <h3>How to read this page</h3>
         <ul>
-          <li><strong>Spot only.</strong> This app plans spot trades only: buy the shares with your own cash, hold them, then sell them. BUY means buy or hold, SELL means sell the shares you hold or stay out, and WAIT means wait.</li>
+          <li><strong>Spot only.</strong> This app plans spot trades only: buy the shares with your own cash, hold them, then sell them. BUY means buy now, WAIT means hold, and SELL means sell now because you already hold the shares.</li>
           <li><strong>Watchlist and live updates.</strong> Press “+ Watchlist” to save the stock you are looking at. The watchlist chips show the current signal for each stock on the selected timeframe. Click a chip to open it, click × to remove it. The list is stored in this browser only. With auto-refresh on, the page loads new prices every 20 seconds while the IDX market is open, and once a minute when it is closed. During market hours the last bar is still forming, so its close and the signal can change until the bar ends. Yahoo data can be delayed by about 15 minutes, so this is not a true real-time tick feed.</li>
           <li><strong>Market hours.</strong> The status line uses a clock: Monday to Friday, 09:00–12:00 and 13:30–15:50 WIB. Public holidays are not checked. On a holiday the market is shut but the status line can still say open; prices then stay at the last session.</li>
           <li><strong>Any stock.</strong> Type any IDX stock code in the box next to the ticker buttons (for example BMRI, ANTM, ICBP). The app adds <code>.JK</code> and loads the price from Yahoo Finance. Type <code>^JKSE</code> for IHSG. If Yahoo has no data for the code, the app says so.</li>
           <li><strong>Signal timeframe.</strong> The BUY / SELL / WAIT label uses the bars of the selected timeframe only. 1 min, 5 min, 15 min and 1 hour are intraday bars in WIB (Jakarta time). 1 day uses end-of-day closes. Check the line under the buttons before you trade.</li>
-          <li><strong>Score.</strong> Six factors add up to a score from −10 to +10: EMA 9 vs EMA 21 (±2), price vs EMA 50 (±1), RSI 14 (±2), MACD histogram (±2), Bollinger Bands (±2), volume vs its 20-bar average (±1). +3 or more is BUY (buy with your own cash), −3 or less is SELL (sell shares you hold or stay out), anything between is WAIT. A BUY becomes WAIT when the 2×ATR target is smaller than twice the round-trip cost, because such a trade loses money even when the target is hit. The signal card says why.</li>
+          <li><strong>Score.</strong> Six factors add up to a score from −10 to +10: EMA 9 vs EMA 21 (±2), price vs EMA 50 (±1), RSI 14 (±2), MACD histogram (±2), Bollinger Bands (±2), volume vs its 20-bar average (±1). +3 or more is BUY (buy now), −3 or less is SELL (sell now, because you hold the shares), anything between is WAIT (hold). A BUY becomes WAIT when the 2×ATR target is smaller than twice the round-trip cost, because such a trade loses money even when the target is hit. The signal card says why.</li>
           <li><strong>Factor test.</strong> A check of whether a filter really helps after costs. Each rule (EMA 50 trend filter, ADX ≥ 20 filter, support/resistance breakout, combinations, and a target-versus-cost filter) runs on the same loaded bars with the same target, stop, horizon and costs as the signal history. Only BUY entries are simulated. The best rule is marked, and the verdict line says whether any rule beat costs. If no rule beats costs, keep the base score and treat the signal as a watch tool, not a profit promise.</li>
           <li><strong>Chart view.</strong>             Drag the chart sideways to look at older bars. Use the mouse wheel or the zoom buttons to show more or fewer bars. <em>All time</em> shows every bar loaded for the ticker and timeframe. <em>Reset view</em> (or a double-click) returns to the latest bars. The price scale follows the bars you see, so zoomed candles are easier to read. The zoom range applies per ticker and timeframe, and the chart loads up to 5,000 bars, which is all the history Yahoo keeps for each timeframe.</li>
           <li><strong>Fundamental analysis.</strong> For a stock, the page shows a company snapshot from Yahoo Finance: market cap, P/E, price to book, EPS, ROE, margins, revenue and earnings growth, dividend yield, debt and the 52-week range. The score adds or takes points for each item with fixed limits (for example P/E ≤ 10 adds 2, P/E > 25 takes 1). It is a slow-moving context check, not a spot signal, and it does not change the BUY / SELL / WAIT label. An index like IHSG has no company financials, so the card shows a note instead. Data can be delayed and can be missing for some stocks.</li>
-          <li><strong>Levels.</strong> For a BUY, entry is the last close (where you buy), stop loss is 1.2 × ATR (average true range) below, and target is 2.0 × ATR above (where you sell). For a SELL, the levels are for shares you already hold: sell near the entry, the target is the expected downside, and the stop is the price that cancels the sell idea. Prices snap to IDX tick sizes. ATR shows how much the price normally moves in one bar.</li>
+          <li><strong>Levels.</strong> Entry is the price where you get in. Stop loss is where you get out when the price falls. Target is where you take profit when the price rises. For a BUY, entry is the last close, stop loss is 1.2 × ATR (average true range) below, and target is 2.0 × ATR above. For a WAIT (hold), the same levels are a reference for a buy. For a SELL, the card shows only the price to sell at now, because you exit at once and no stop or target applies. Prices snap to IDX tick sizes. ATR shows how much the price normally moves in one bar.</li>
           <li><strong>Signal history.</strong> A simple check on past bars for spot trading: each change to BUY is one spot trade (buy, then sell at target, stop, or after a fixed number of bars). SELL signals are exits for shares you hold, so they are not counted as trades. The <em>Move</em> column is the raw price move. The <em>Cost</em> column takes out trading costs for one round trip: the broker fee on both sides (buy and sell), slippage on both sides, and one full bid/ask spread. <em>Net</em> is Move minus Cost, and the stats use Net. Set the fee and slippage in the boxes above the table. The spread uses one IDX tick as the cost, because free data has no past bid/ask quotes. Real spreads can be wider. BUYs that fail the cost filter are left out of the trades, and the card counts the trades they would have made as <em>BUYs skipped by cost filter</em> (a BUY that fires while a trade is already open makes no trade, so it is not counted). When fewer than 10 trades pass the filter, the card says the sample is too small for the win rate to mean much.</li>
         </ul>
       </div>

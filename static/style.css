@@ -378,6 +378,26 @@ main { max-width: 1440px; margin: 0 auto; padding: 10px 20px 40px; }
   .col-side { order: -1; }
   .foot { grid-template-columns: 1fr; }
 }
+/* ---------- position size and journal ---------- */
+.pos-grid { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 10px; }
+.pos-grid .cost-field { flex: 1 1 140px; }
+.pos-grid .cost-field input { width: 100%; }
+.pos-out { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pos-out > div {
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.pos-out span { color: var(--muted); font-size: 11px; }
+.pos-out b { font-size: 14px; font-variant-numeric: tabular-nums; }
+.pos-out .cost-note { grid-column: 1 / -1; margin: 0; }
+.journal-table { min-width: 760px; }
+.journal-table .j-pnl {
+  width: 96px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line-2);
+  background: var(--panel-2); color: var(--text); font: inherit; font-size: 12px;
+  text-align: right; font-variant-numeric: tabular-nums;
+}
+.journal-table .j-pnl:focus { outline: none; border-color: var(--blue); }
+
 @media (max-width: 720px) {
   /* Phone: the chart sits right after the timeframe buttons, so the price is the first
      thing on screen. display:contents lifts every card into the one column, and order
@@ -390,8 +410,10 @@ main { max-width: 1440px; margin: 0 auto; padding: 10px 20px 40px; }
   .history-card { order: 3; }
   .reasons-card { order: 4; }
   .values-card { order: 5; }
-  .fund-card { order: 6; }
-  .factor-card { order: 7; }
+  .fund-card { order: 8; }
+  .factor-card { order: 9; }
+  .pos-card { order: 6; }
+  .journal-card { order: 7; }
   .chart-wrap { height: 520px; }
   /* Narrow columns, so a long stat label wraps instead of widening the page. */
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -422,4 +444,5 @@ main { max-width: 1440px; margin: 0 auto; padding: 10px 20px 40px; }
   .history-table { font-size: 12px; }
   .history-table th, .history-table td { padding: 7px 8px; }
   .stress-table { min-width: 460px; }
+  .pos-out { grid-template-columns: 1fr; }
 }

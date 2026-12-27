@@ -6,6 +6,7 @@ const state = {
   ticker: "IHSG", tf: "5m", fee: 0.20, slip: 0.05, data: null, hover: null, reqId: 0,
   watchlist: [], sigs: {}, auto: true, busy: false, idleTicks: 0,
   view: { count: null, offset: 0 }, fund: null, fundFor: null,
+  mtf: null, mtfReq: 0, journal: [], journalLimits: { dailyLoss: 0, maxDrawdown: 0 },
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -210,6 +211,7 @@ async function load(ticker, tf, opts) {
     if (state.fundFor !== state.ticker) loadFundamentals(state.ticker);
     renderAll();
     refreshWatchSigs();
+    loadMtf();
   } catch (err) {
     if (id !== state.reqId) return;
     if (silent) return;
@@ -238,6 +240,8 @@ function renderAll() {
   renderHistory(d);
   renderFactors(d);
   renderFundamentals(d);
+  renderPosition();
+  renderJournal();
   drawChart();
 }
 
@@ -260,7 +264,7 @@ function renderSignal(d) {
   $("#score-text").textContent = hasScore
     ? `Score ${s.score > 0 ? "+" : ""}${s.score} of ±${s.max_score}`
     : "Score not ready";
-  $("#score-sub").textContent = `BUY at +${s.buy_at} or more · SELL (exit) at ${s.sell_at} or less · WAIT in between`;
+  $("#score-sub").textContent = `BUY = buy now at +${s.buy_at} or more · SELL = sell now at ${s.sell_at} or less · WAIT = hold in between`;
   $("#signal-summary").textContent = s.summary;
   const fl = $("#signal-filter");
   if (fl) {
@@ -268,6 +272,30 @@ function renderSignal(d) {
     fl.classList.toggle("hidden", !s.filter_note);
   }
 
+  const lq = $("#signal-liquidity");
+  if (lq) {
+    const liq = s.liquidity;
+    lq.textContent = liq && liq.low ? liq.text : "";
+    lq.classList.toggle("hidden", !(liq && liq.low));
+  }
+
+  const stale = $("#signal-stale");
+  if (stale) {
+    const age = Number(m.data_age_min);
+    const limit = { "1m": 10, "5m": 25, "15m": 60, "1h": 180, "1d": 2880 }[m.tf] || 60;
+    let msg = "";
+    if (m.stale) msg = "Yahoo did not answer. This is the last saved copy, so it may be old.";
+    else if (m.market && m.market.open && Number.isFinite(age) && age > limit) {
+      msg = `The last bar is about ${Math.round(age)} minutes old. Check the data before you act.`;
+    }
+    stale.textContent = msg;
+    stale.classList.toggle("hidden", !msg);
+  }
+  renderMtf();
+
+  const sellNow = s.label === "SELL";
+  const entryLab = $("#lv-entry-label");
+  if (entryLab) entryLab.textContent = sellNow ? "Sell now" : "Entry";
   $("#lv-entry").textContent = priceText(s.entry, k);
   $("#lv-stop").textContent = priceText(s.stop, k);
   $("#lv-target").textContent = priceText(s.target, k);
@@ -554,6 +582,222 @@ function toneOf(v) {
   return Number(v) > 0 ? "pos" : Number(v) < 0 ? "neg" : "";
 }
 
+/* ---------------- local storage ---------------- */
+
+function readStore(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (_) { return fallback; }
+}
+function writeStore(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
+}
+
+/* ---------------- position size ---------------- */
+
+const POS_KEY = "ihsg_scalper_position_v1";
+
+function renderPosition() {
+  const out = $("#pos-out");
+  if (!out) return;
+  const d = state.data, s = d && d.signal, k = d && d.meta.kind;
+  const cap = Number($("#pos-capital").value);
+  const risk = Number($("#pos-risk").value);
+  if (s && s.label === "SELL") {
+    out.textContent = "SELL means sell now. Position size is set for a BUY entry, so it is not used here.";
+    return;
+  }
+  if (!s || !isNum(s.entry) || !isNum(s.stop) || !Number.isFinite(cap) || !Number.isFinite(risk) || cap <= 0 || risk <= 0) {
+    out.textContent = "Enter your capital and the risk you accept for one trade.";
+    return;
+  }
+  const riskRp = cap * risk / 100;
+  const dist = Math.abs(s.entry - s.stop);
+  if (!(dist > 0)) {
+    out.textContent = "The stop is at the entry price, so the size cannot be set.";
+    return;
+  }
+  const lots = Math.floor(riskRp / (dist * 100));
+  const value = lots * 100 * s.entry;
+  out.innerHTML =
+    `<div><span>Risk budget</span><b>Rp ${fmtNum(riskRp, 0)}</b></div>` +
+    `<div><span>Distance to stop</span><b>${fmtPrice(dist, k)}</b></div>` +
+    `<div><span>Size</span><b>${fmtNum(lots, 0)} lot${lots === 1 ? "" : "s"}</b></div>` +
+    `<div><span>Value</span><b>Rp ${fmtNum(value, 0)}</b></div>` +
+    (lots === 0
+      ? `<p class="cost-note">The risk budget is smaller than one lot (100 shares) at this stop distance.</p>`
+      : value > cap
+        ? `<p class="cost-note">This size costs more than your capital. Lower the risk or widen the stop.</p>`
+        : "");
+}
+
+/* ---------------- trade journal ---------------- */
+
+const J_KEY = "ihsg_scalper_journal_v1";
+const JL_KEY = "ihsg_scalper_journal_limits_v1";
+
+function loadJournal() {
+  const arr = readStore(J_KEY, []);
+  if (!Array.isArray(arr)) return [];
+  return arr.filter((e) => e && typeof e === "object").slice(0, 500);
+}
+function saveJournal() { writeStore(J_KEY, state.journal); }
+function saveLimits() { writeStore(JL_KEY, state.journalLimits); }
+
+function dayKey(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toDateString();
+}
+
+function renderJournal() {
+  const body = $("#journal-body");
+  if (!body) return;
+  const list = state.journal;
+  const pnls = list.map((e) => Number(e.pnl) || 0);
+  const decided = pnls.filter((v) => v !== 0);
+  const wins = decided.filter((v) => v > 0).length;
+  const total = pnls.reduce((a, b) => a + b, 0);
+  const today = new Date().toDateString();
+  const todayLoss = list
+    .filter((e) => dayKey(e.date) === today)
+    .map((e) => Number(e.pnl) || 0)
+    .filter((v) => v < 0)
+    .reduce((a, b) => a + b, 0);
+
+  const asc = [...list].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  let run = 0, peak = 0, dd = 0;
+  asc.forEach((e) => {
+    run += Number(e.pnl) || 0;
+    if (run > peak) peak = run;
+    if (peak - run > dd) dd = peak - run;
+  });
+  const capEl = $("#pos-capital");
+  const cap = capEl ? Number(capEl.value) || 0 : 0;
+  const ddPct = cap > 0 ? (dd / cap) * 100 : null;
+
+  const stats = [
+    ["Trades", String(list.length), ""],
+    ["Total P/L", (total >= 0 ? "+" : "−") + "Rp " + fmtNum(Math.abs(total), 0), toneOf(total)],
+    ["Win rate", decided.length ? fmtNum((wins / decided.length) * 100, 1) + "%" : "–", ""],
+    ["Loss today", todayLoss ? "−Rp " + fmtNum(Math.abs(todayLoss), 0) : "Rp 0", todayLoss ? "neg" : ""],
+    ["Max drawdown", "Rp " + fmtNum(dd, 0) + (ddPct === null ? "" : ` · ${fmtNum(ddPct, 1)}%`), ""],
+  ];
+  const st = $("#journal-stats");
+  if (st) st.innerHTML = stats.map(([a, b, c]) => `<div class="stat"><span>${esc(a)}</span><b class="${c}">${esc(b)}</b></div>`).join("");
+
+  const alert = $("#journal-alert");
+  if (alert) {
+    const lim = state.journalLimits;
+    const lossHit = lim.dailyLoss > 0 && todayLoss <= -lim.dailyLoss;
+    const ddHit = lim.maxDrawdown > 0 && ddPct !== null && ddPct >= lim.maxDrawdown;
+    if (lossHit || ddHit) {
+      alert.textContent = lossHit
+        ? `Daily loss limit reached: −Rp ${fmtNum(Math.abs(todayLoss), 0)} today against a limit of Rp ${fmtNum(lim.dailyLoss, 0)}. Stop trading for today.`
+        : `Maximum drawdown reached: ${fmtNum(ddPct, 1)}% against a limit of ${fmtNum(lim.maxDrawdown, 1)}%. Stop and review your plan.`;
+      alert.classList.remove("hidden");
+    } else {
+      alert.classList.add("hidden");
+      alert.textContent = "";
+    }
+  }
+
+  if (!list.length) {
+    body.innerHTML = `<tr><td colspan="9" class="empty">No trades in the journal yet. Press “+ Log this signal”.</td></tr>`;
+  } else {
+    body.innerHTML = list.map((e) => {
+      const pnl = Number(e.pnl) || 0;
+      return `<tr>
+        <td>${esc(new Date(e.date).toLocaleDateString("en-GB", { day: "2-digit", month: "short" }))}</td>
+        <td>${esc(e.ticker)}</td>
+        <td>${esc(e.tf || "–")}</td>
+        <td><span class="chip-sig ${String(e.label || "wait").toLowerCase()}">${esc(e.label || "–")}</span></td>
+        <td class="num">${fmtPrice(e.entry, "stock")}</td>
+        <td class="num">${fmtPrice(e.stop, "stock")}</td>
+        <td class="num">${fmtPrice(e.target, "stock")}</td>
+        <td class="num"><input class="j-pnl" data-jid="${esc(e.id)}" type="number" step="1000" value="${pnl}" aria-label="Profit or loss in rupiah"></td>
+        <td><button type="button" class="wl-x" data-jdel="${esc(e.id)}" aria-label="Delete this journal entry">×</button></td>
+      </tr>`;
+    }).join("");
+  }
+
+  const note = $("#journal-note");
+  if (note) note.textContent = "P/L is in rupiah. A negative number is a loss. The daily loss limit and drawdown limit only warn; they do not place or block orders.";
+}
+
+function addJournal() {
+  const d = state.data;
+  if (!d || !d.signal) return;
+  const s = d.signal;
+  state.journal.unshift({
+    id: String(Date.now()) + "-" + Math.random().toString(36).slice(2, 7),
+    date: new Date().toISOString(),
+    ticker: d.meta.ticker,
+    tf: d.meta.tf_label,
+    label: s.label,
+    entry: s.entry,
+    stop: s.stop,
+    target: s.target,
+    pnl: 0,
+  });
+  state.journal = state.journal.slice(0, 500);
+  saveJournal();
+  renderJournal();
+}
+
+/* ---------------- longer timeframe check ---------------- */
+
+const TF_ORDER = ["1m", "5m", "15m", "1h", "1d"];
+
+async function loadMtf() {
+  const box = $("#mtf-confirm");
+  if (!box) return;
+  if (!box.checked || !state.data) {
+    state.mtf = null;
+    renderMtf();
+    return;
+  }
+  const cur = state.data.meta.tf;
+  const i = TF_ORDER.indexOf(cur);
+  if (i < 0 || i >= TF_ORDER.length - 1) {
+    state.mtf = { note: "This is the longest timeframe, so there is no longer one to check." };
+    renderMtf();
+    return;
+  }
+  const tf = TF_ORDER[i + 1];
+  const ticker = state.data.meta.ticker;
+  const my = ++state.mtfReq;
+  state.mtf = null;
+  renderMtf();
+  try {
+    const qs = `ticker=${encodeURIComponent(ticker)}&tf=${encodeURIComponent(tf)}&light=1`;
+    const res = await fetch(`/api/analyze?${qs}`, { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const d = await res.json();
+    if (my !== state.mtfReq) return;
+    state.mtf = { tf, label: d.signal.label, score: d.signal.score };
+  } catch (_) {
+    if (my !== state.mtfReq) return;
+    state.mtf = { tf, error: true };
+  }
+  renderMtf();
+}
+
+function renderMtf() {
+  const el = $("#signal-mtf");
+  if (!el) return;
+  const m = state.mtf;
+  if (!m) { el.classList.add("hidden"); el.textContent = ""; return; }
+  el.classList.remove("hidden");
+  if (m.error) { el.textContent = "The longer timeframe check failed. Try again later."; return; }
+  if (m.note) { el.textContent = m.note; return; }
+  const s = state.data && state.data.signal;
+  const agree = s && m.label === s.label;
+  const sc = isNum(m.score) ? ` (score ${m.score > 0 ? "+" : ""}${m.score})` : "";
+  el.textContent = `Longer timeframe ${m.tf}: ${m.label}${sc}. ` +
+    (agree ? "It agrees with this signal." : "It differs from this signal, so wait for both to agree.");
+}
+
 /* ---------------- fundamentals ---------------- */
 
 let fundReq = 0;
@@ -585,6 +829,8 @@ function renderFundamentals(d) {
   const sub = $("#fund-sub"), vd = $("#fund-verdict"), dl = $("#fund-values"), vl = $("#fund-value");
   if (!sub || !vd || !dl) return;
   if (vl) { vl.className = "val-line"; vl.innerHTML = ""; }
+  const ev = $("#fund-events");
+  if (ev) { ev.classList.add("hidden"); ev.textContent = ""; }
   const f = state.fundFor === state.ticker ? state.fund : null;
   if (!f) {
     sub.textContent = "Loading the company snapshot for " + esc(state.ticker) + "…";
@@ -611,6 +857,10 @@ function renderFundamentals(d) {
       `(${fmtSigned(v.diff_pct, 1)}%) · range ${rp(v.low)} – ${rp(v.high)}</span>` +
       (v.estimates ? `<span class="val-note">${esc(v.estimates)}</span>` : "") +
       (warns.length ? `<span class="val-warn">${warns.join("<br>")}</span>` : "");
+  }
+  if (ev && f.events && f.events.near) {
+    ev.textContent = f.events.text;
+    ev.classList.remove("hidden");
   }
   sub.textContent = `${f.name} (${f.ticker}) · slow context check, separate from the spot signal`;
   const cls = f.score >= 2 ? "good" : f.score <= -2 ? "bad" : "";
@@ -896,6 +1146,7 @@ function drawChart() {
     ctx.textBaseline = "middle";
     ctx.fillText(text, baseline - tw - 12, py + 0.5);
   };
+  levelLine(sig.entry, `Entry ${fmtPrice(sig.entry, kind)}`, COL.text);
   levelLine(sig.target, `Target ${fmtPrice(sig.target, kind)}`, COL.target);
   levelLine(sig.stop, `Stop ${fmtPrice(sig.stop, kind)}`, COL.stop);
 
@@ -1185,6 +1436,60 @@ function init() {
   }, 20000);
   $$("#tf-buttons .chip").forEach((b) => b.addEventListener("click", () => load(state.ticker, b.dataset.id)));
   $("#refresh").addEventListener("click", () => load(state.ticker, state.tf));
+
+  /* Position size inputs */
+  const posCapital = $("#pos-capital"), posRisk = $("#pos-risk");
+  if (posCapital && posRisk) {
+    const saved = readStore(POS_KEY, { capital: 10000000, risk: 1 });
+    posCapital.value = saved.capital;
+    posRisk.value = saved.risk;
+    const onPos = () => {
+      writeStore(POS_KEY, { capital: Number(posCapital.value) || 0, risk: Number(posRisk.value) || 0 });
+      renderPosition();
+      renderJournal();
+    };
+    posCapital.addEventListener("input", onPos);
+    posRisk.addEventListener("input", onPos);
+  }
+
+  /* Journal and its limits */
+  state.journal = loadJournal();
+  state.journalLimits = readStore(JL_KEY, { dailyLoss: 0, maxDrawdown: 0 });
+  const jl = $("#j-loss-limit"), jd = $("#j-dd-limit");
+  if (jl) jl.value = state.journalLimits.dailyLoss || "";
+  if (jd) jd.value = state.journalLimits.maxDrawdown || "";
+  const onLimits = () => {
+    state.journalLimits = {
+      dailyLoss: Math.max(0, Number(jl && jl.value) || 0),
+      maxDrawdown: Math.max(0, Number(jd && jd.value) || 0),
+    };
+    saveLimits();
+    renderJournal();
+  };
+  if (jl) jl.addEventListener("input", onLimits);
+  if (jd) jd.addEventListener("input", onLimits);
+  const jadd = $("#journal-add");
+  if (jadd) jadd.addEventListener("click", addJournal);
+  const jbody = $("#journal-body");
+  if (jbody) {
+    jbody.addEventListener("input", (ev) => {
+      const inp = ev.target.closest("[data-jid]");
+      if (!inp) return;
+      const e = state.journal.find((x) => String(x.id) === inp.dataset.jid);
+      if (e) { e.pnl = Number(inp.value) || 0; saveJournal(); }
+    });
+    jbody.addEventListener("change", () => renderJournal());
+    jbody.addEventListener("click", (ev) => {
+      const del = ev.target.closest("[data-jdel]");
+      if (!del) return;
+      state.journal = state.journal.filter((x) => String(x.id) !== del.dataset.jdel);
+      saveJournal();
+      renderJournal();
+    });
+  }
+  const mtfBox = $("#mtf-confirm");
+  if (mtfBox) mtfBox.addEventListener("change", loadMtf);
+  renderJournal();
 
   const feeEl = $("#cost-fee"), slipEl = $("#cost-slip");
   feeEl.value = state.fee.toFixed(2);
