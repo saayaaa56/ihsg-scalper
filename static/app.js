@@ -312,7 +312,7 @@ function renderValues(d) {
 function renderHistory(d) {
   const h = d.history, st = h.stats, k = d.meta.kind;
   $("#history-sub").textContent =
-    `Spot is long only: each change to BUY opens one spot trade, which ends at target, stop, or after ${st.horizon_bars} bars. SELL signals are exits for shares you hold and are not counted as trades. Signals do not overlap. Costs are taken out of every trade (net). A BUY is skipped when its 2×ATR target is smaller than twice the round-trip cost.`;
+    `Each change to BUY opens one spot trade, which ends at target, stop, or after ${st.horizon_bars} bars. SELL signals are exits for shares you hold and are not counted as trades. Signals do not overlap. Costs are taken out of every trade (net). A BUY is skipped when its 2×ATR target is smaller than twice the round-trip cost.`;
 
   const spreadPct = isNum(st.spread_cost_pct) ? st.spread_cost_pct : 0;
   const perTrade = isNum(st.avg_cost_pct) ? st.avg_cost_pct
@@ -524,7 +524,7 @@ function renderFactors(d) {
   const f = d.factors;
   if (!f || !f.rows) return;
   $("#factor-sub").textContent =
-    "Each rule runs on the same loaded bars, with the same target, stop, horizon and costs as the signal history. Only BUY entries are simulated (spot is long only). Net is after costs. Trades are closed positions only.";
+    "Each rule runs on the same loaded bars, with the same target, stop, horizon and costs as the signal history. Only BUY entries are simulated. Net is after costs. Trades are closed positions only.";
   const vd = $("#factor-verdict");
   vd.className = "factor-verdict " + (f.beats_cost ? "good" : "bad");
   vd.textContent = f.verdict;
@@ -609,6 +609,7 @@ function renderFundamentals(d) {
       `<span class="val-badge">${esc(v.label)}</span>` +
       `<span class="val-text">Fair value ≈ ${rp(v.fair)} · price ${rp(v.price)} ` +
       `(${fmtSigned(v.diff_pct, 1)}%) · range ${rp(v.low)} – ${rp(v.high)}</span>` +
+      (v.estimates ? `<span class="val-note">${esc(v.estimates)}</span>` : "") +
       (warns.length ? `<span class="val-warn">${warns.join("<br>")}</span>` : "");
   }
   sub.textContent = `${f.name} (${f.ticker}) · slow context check, separate from the spot signal`;

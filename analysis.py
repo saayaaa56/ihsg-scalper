@@ -582,9 +582,9 @@ def build_signal(
 ) -> dict:
     """Build the BUY / SELL / WAIT signal and a spot-only plan.
 
-    Spot means you buy with your own cash, hold the shares, then sell them. There is
-    no leverage and no short selling. A SELL label is an exit signal for shares you
-    already hold: sell near the entry price, with the expected downside as the target.
+    Spot means you buy with your own cash, hold the shares, then sell them. A SELL label
+    is an exit signal for shares you already hold: sell near the entry price, with the
+    expected downside as the target.
 
     A BUY becomes WAIT when the 2 x ATR target is smaller than twice the round-trip
     cost. Such a trade loses money even when the target is hit.
@@ -643,7 +643,7 @@ def build_signal(
     elif label == "BUY":
         summary = f"Buy side has the edge on {tf['long']} bars: {n_bull} factors point up, {n_bear} point down."
         trade_note = (
-            "Spot plan: buy the shares with your own cash. There is no leverage and no short selling. "
+            "Spot plan: buy the shares with your own cash. "
             "Sell if price falls to the stop loss. Take profit at the target. "
             "If price moves your way, move the stop up to protect profit."
         )
@@ -651,15 +651,15 @@ def build_signal(
     elif label == "SELL":
         summary = f"Sell side has the edge on {tf['long']} bars: {n_bear} factors point down, {n_bull} point up."
         trade_note = (
-            "Spot only: SELL means sell the shares you hold or stay out. This app does not short and does not use leverage. "
+            "SELL means sell the shares you hold or stay out. "
             "The target is the expected downside. The stop is above the current price."
         )
         plan_note = "Exit levels for shares you already hold: sell near the entry price. Target = expected downside, stop = price that cancels the sell idea."
     else:
         summary = f"No clear edge on {tf['long']} bars: {n_bull} factors point up, {n_bear} point down."
         trade_note = (
-            "Wait. Keep your cash until the score reaches +3 (BUY). Spot is long only: there is no short trade "
-            "when the score falls to -3. A SELL label means sell the shares you already hold."
+            "Wait. Keep your cash until the score reaches +3 (BUY). "
+            "A SELL label means sell the shares you already hold."
         )
         plan_note = "Reference levels if a BUY signal forms (spot buy)."
 
@@ -752,9 +752,8 @@ def simulate_trades(
 ) -> dict:
     """Walk forward over one label per bar and return spot trades plus stats.
 
-    Spot is long only: a change to BUY opens a buy, and the trade closes at target,
-    stop, or after the horizon. SELL labels are exits for shares you hold, so they
-    never open a short trade.
+    A change to BUY opens a buy, and the trade closes at target, stop, or after the
+    horizon. SELL labels are exits for shares you hold, so they do not open a trade.
 
     skipped is an optional bool mask over the bars. A marked bar would have opened a
     trade, but the cost filter removed it, so it is counted in the stats instead of
@@ -969,7 +968,7 @@ def build_history(
     slip_pct: float = DEFAULT_SLIP_PCT,
     max_rows: int = MAX_HISTORY_ROWS,
 ) -> dict:
-    """Signal history for the BUY entries stored in df (spot, long only).
+    """Signal history for the BUY entries stored in df.
 
     BUY entries blocked by the cost filter are left out. The skipped count comes from
     the same walk as the trades: a blocked BUY is counted only when no trade is open at
@@ -1050,7 +1049,7 @@ def factor_labels(df: pd.DataFrame, rule: str, kind: str, fee_pct: float, slip_p
 def factor_test(df: pd.DataFrame, kind: str, horizon: int, intraday: bool, fee_pct: float, slip_pct: float) -> dict:
     """Run every factor rule on the loaded bars with the same trade rules and costs.
 
-    Spot is long only, so only BUY entries are simulated. Returns each rule's stats
+    Only BUY entries are simulated. Returns each rule's stats
     plus a plain-word verdict so the page can show whether any filter really beat
     trading costs on this data.
     """

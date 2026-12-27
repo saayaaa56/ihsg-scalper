@@ -344,6 +344,7 @@ main { max-width: 1440px; margin: 0 auto; padding: 10px 20px 40px; }
 .val-line.under .val-badge { background: rgba(38, 166, 154, .16); color: #9fe9df; border-color: rgba(38, 166, 154, .45); }
 .val-line.over .val-badge { background: rgba(239, 83, 80, .16); color: #ffb3b1; border-color: rgba(239, 83, 80, .45); }
 .val-text { font-variant-numeric: tabular-nums; }
+.val-note { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
 .val-warn { flex-basis: 100%; color: #ffce7a; line-height: 1.4; }
 
 /* ---------- factor test ---------- */
@@ -378,8 +379,25 @@ main { max-width: 1440px; margin: 0 auto; padding: 10px 20px 40px; }
   .foot { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
+  /* Phone: the chart sits right after the timeframe buttons, so the price is the first
+     thing on screen. display:contents lifts every card into the one column, and order
+     puts the signal card after the chart and the long tables last. */
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .layout .card { min-width: 0; max-width: 100%; }
+  .col-main, .col-side { display: contents; }
+  .chart-card { order: 1; }
+  .signal-card { order: 2; }
+  .history-card { order: 3; }
+  .reasons-card { order: 4; }
+  .values-card { order: 5; }
+  .fund-card { order: 6; }
+  .factor-card { order: 7; }
   .chart-wrap { height: 520px; }
-  .stats { grid-template-columns: repeat(2, 1fr); }
+  /* Narrow columns, so a long stat label wraps instead of widening the page. */
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat { min-width: 0; }
+  .stat span { white-space: normal; }
+  .stat b { font-size: 14px; overflow-wrap: anywhere; }
   .signal-main { flex-direction: column; align-items: stretch; }
   .badge { min-width: 0; }
   .levels { grid-template-columns: 1fr; }
@@ -388,6 +406,7 @@ main { max-width: 1440px; margin: 0 auto; padding: 10px 20px 40px; }
   .topbar { padding: 14px 12px 4px; }
   .card { padding: 13px; }
   .controls { gap: 12px 18px; }
+  .chart-foot { display: none; }
   .signal-head h2 { font-size: 17px; }
   /* Larger tap targets on a phone. */
   .chip, .btn-refresh { padding: 7px 14px; }
