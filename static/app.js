@@ -103,7 +103,7 @@ function renderWatchlist() {
     const cls = s && s.label ? s.label.toLowerCase() : "wait";
     const active = t === state.ticker ? " active" : "";
     const tip = s && s.label
-      ? `${t}: ${s.label} (score ${s.score > 0 ? "+" + s.score : s.score}) · ${priceText(s.close, s.kind)} · ${s.tf} bars`
+      ? `${t}: ${s.label}${isNum(s.score) ? ` (score ${s.score > 0 ? "+" + s.score : s.score})` : " (score not ready)"} · ${priceText(s.close, s.kind)} · ${s.tf} bars`
       : `${t}: signal not loaded yet on ${state.tf} bars`;
     return `<span class="wl-chip"><button type="button" class="chip wl-main${active}" data-wl="${esc(t)}" title="${esc(tip)}">${esc(t)}<span class="wl-sig ${cls}">${esc(lab)}</span></button><button type="button" class="wl-x" data-remove="${esc(t)}" aria-label="Remove ${esc(t)} from watchlist" title="Remove from watchlist">×</button></span>`;
   }).join("");
@@ -252,9 +252,14 @@ function renderSignal(d) {
   badge.className = "badge " + s.label.toLowerCase();
   $("#signal-card").dataset.label = s.label;
 
-  const pos = Math.max(0, Math.min(100, ((s.score + s.max_score) / (2 * s.max_score)) * 100));
+  // A ticker with too few bars has no score. Do not draw a marker that reads as neutral.
+  const hasScore = isNum(s.score);
+  const pos = hasScore ? Math.max(0, Math.min(100, ((s.score + s.max_score) / (2 * s.max_score)) * 100)) : 50;
   $("#score-marker").style.left = pos + "%";
-  $("#score-text").textContent = `Score ${s.score > 0 ? "+" : ""}${s.score} of ±${s.max_score}`;
+  $("#score-marker").classList.toggle("hidden", !hasScore);
+  $("#score-text").textContent = hasScore
+    ? `Score ${s.score > 0 ? "+" : ""}${s.score} of ±${s.max_score}`
+    : "Score not ready";
   $("#score-sub").textContent = `BUY at +${s.buy_at} or more · SELL (exit) at ${s.sell_at} or less · WAIT in between`;
   $("#signal-summary").textContent = s.summary;
   const fl = $("#signal-filter");

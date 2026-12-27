@@ -27,6 +27,8 @@ HEADERS = {
 # Score settings
 BUY_AT = 3
 SELL_AT = -3
+# The score needs a value for EMA 50, so the first bar with a score is bar 50.
+SCORE_MIN_BARS = 50
 STOP_ATR = 1.2      # stop loss = 1.2 x ATR away from entry
 TARGET_ATR = 2.0    # target = 2.0 x ATR away from entry
 CHART_BARS = 5000   # bars sent to the browser: all the history Yahoo keeps for each timeframe
@@ -544,7 +546,7 @@ def no_score_signal(df: pd.DataFrame, tinfo: dict, tf: dict, intraday: bool,
     n = len(df)
     return {
         "label": "WAIT",
-        "score": 0,
+        "score": None,
         "max_score": 10,
         "buy_at": BUY_AT,
         "sell_at": SELL_AT,
@@ -563,10 +565,10 @@ def no_score_signal(df: pd.DataFrame, tinfo: dict, tf: dict, intraday: bool,
         "target_pct": None,
         "cost_blocked": False,
         "filter_note": None,
-        "summary": f"No signal yet: the score needs about 55 {tf['long']} bars and this ticker has {n}.",
+        "summary": f"No signal yet: the score needs {SCORE_MIN_BARS} {tf['long']} bars and this ticker has {n}.",
         "trade_note": (
             "Wait. There is not enough price history on this timeframe for the indicators. "
-            "Try a shorter timeframe, or a stock with a longer history. The chart still shows the bars Yahoo has."
+            "Try a shorter timeframe, or a stock with a longer history."
         ),
         "plan_note": "No levels yet, because the indicators are not ready.",
         "reasons": [],
@@ -1244,7 +1246,7 @@ def analyze(ticker_id: str, tf_id: str, fee_pct=None, slip_pct=None, light: bool
     if not ready:
         note = (
             f"Signal timeframe: {tf['long']} bars{'' if intraday else ' (end-of-day)'}. "
-            f"The score is not ready: it needs about 55 bars and Yahoo has {len(df)} for this ticker. "
+            f"The score is not ready: it needs {SCORE_MIN_BARS} bars and Yahoo has {len(df)} for this ticker. "
             f"The chart shows the bars that exist. Try a shorter timeframe, or a stock with more history."
         )
     if not intraday:
