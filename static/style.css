@@ -386,4 +386,21 @@ main { max-width: 1440px; margin: 0 auto; padding: 10px 20px 40px; }
   .level { flex-direction: row; justify-content: space-between; align-items: center; }
   main { padding: 10px 12px 32px; }
   .topbar { padding: 14px 12px 4px; }
+  .card { padding: 13px; }
+  .controls { gap: 12px 18px; }
+  .signal-head h2 { font-size: 17px; }
+  /* Larger tap targets on a phone. */
+  .chip, .btn-refresh { padding: 7px 14px; }
+  .wl-chip .chip { padding: 7px 6px 7px 12px; }
+  .wl-x { padding: 7px 10px 7px 9px; }
+  /* 16px stops iPhone Safari from zooming the page when a box gets focus. */
+  .ticker-search input, .cost-field input { font-size: 16px; }
+  /* The ticker box gets its own row, so it is easy to type in. */
+  .ticker-search input { flex: 1 1 100%; width: auto; }
+  .cost-field { flex: 1 1 120px; }
+  .cost-field input { width: 100%; }
+  /* Narrow cells, so each table shows more columns before it needs a sideways scroll. */
+  .history-table { font-size: 12px; }
+  .history-table th, .history-table td { padding: 7px 8px; }
+  .stress-table { min-width: 460px; }
 }

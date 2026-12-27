@@ -101,20 +101,26 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description="IHSG Spot - local technical analysis web app for spot trading")
-    parser.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8765, help="port (default 8765)")
+    # A web host (Render and others) gives the port in $PORT and expects the app to
+    # listen on all addresses. Local use keeps 127.0.0.1:8765.
+    env_port = os.environ.get("PORT", "").strip()
+    parser.add_argument("--host", default="0.0.0.0" if env_port else "127.0.0.1",
+                        help="bind address (default 127.0.0.1, or 0.0.0.0 when $PORT is set)")
+    parser.add_argument("--port", type=int, default=int(env_port) if env_port.isdigit() else 8765,
+                        help="port (default 8765, or $PORT when it is set)")
     args = parser.parse_args()
 
     server = None
     port = args.port
-    for _ in range(10):
+    # A web host assigns one port, so do not move to another one there.
+    for _ in range(1 if env_port else 10):
         try:
             server = ThreadingHTTPServer((args.host, port), Handler)
             break
         except OSError:
             port += 1
     if server is None:
-        print("Could not find a free port.", file=sys.stderr)
+        print(f"Could not listen on {args.host}:{args.port}.", file=sys.stderr)
         sys.exit(1)
 
     print("IHSG Spot is running.")

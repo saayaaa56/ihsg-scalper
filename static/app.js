@@ -679,9 +679,14 @@ function clampBars(n, c) {
   return Math.max(minBars, Math.min(n, Math.round(c)));
 }
 
+/* Fewer bars by default on a narrow screen, so the candles stay readable. */
+function defaultBars() {
+  return window.innerWidth <= 640 ? 60 : DEFAULT_BARS;
+}
+
 /* The visible slice of bars: count bars starting at (n - count - offset). */
 function viewOf(n) {
-  const count = state.view.count == null ? Math.min(n, DEFAULT_BARS) : clampBars(n, state.view.count);
+  const count = state.view.count == null ? Math.min(n, defaultBars()) : clampBars(n, state.view.count);
   const offset = Math.max(0, Math.min(n - count, Math.round(state.view.offset || 0)));
   state.view.count = count;
   state.view.offset = offset;
@@ -929,7 +934,12 @@ function drawChart() {
     ctx.fillStyle = COL.axis;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("Volume is not available for this symbol on this timeframe", padL + plotW / 2, V.top + V.h / 2 + 4);
+    // A narrow chart cannot fit the long sentence, so fall back to a short one.
+    const volMsg = "Volume is not available for this symbol on this timeframe";
+    ctx.fillText(
+      ctx.measureText(volMsg).width > plotW - 12 ? "Volume not available" : volMsg,
+      padL + plotW / 2, V.top + V.h / 2 + 4
+    );
   } else {
     const vmax = rangeOf([c.volume, c.vol_ma], null, start, end)[1] || 1;
     const yv = (v) => V.top + V.h - 2 - (v / vmax) * (V.h - 8);

@@ -27,6 +27,17 @@ Then open <http://127.0.0.1:8765> in a browser.
 - On Windows, if `python` is not found, use `py app.py`.
 - Use `python app.py --port 9000` to change the port.
 - No API key, no signup, no database. The app only calls Yahoo Finance.
+- When `$PORT` is set, the app listens on that port and on `0.0.0.0`, as a web host expects.
+
+## Deploy on Render (free)
+
+The app is a small Python server, so a static host such as Netlify cannot run it. Render's free web service can:
+
+1. Push this folder to a GitHub repository.
+2. On Render, choose **New > Blueprint** and pick the repo. Render reads `render.yaml`.
+3. Wait for the build, then open the `onrender.com` URL it gives you, on a computer or a phone.
+
+Free plan limits: one small service (0.1 CPU, 512 MB), no card needed. It sleeps after 15 minutes without visitors and wakes in about a minute. The URL is public, so anyone with the link can use it. Render sets `$PORT`; `app.py` reads it.
 
 ## What is in the app
 
