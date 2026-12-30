@@ -22,6 +22,10 @@ STATIC_FILES = {
     "/index.html": "index.html",
     "/app.js": "app.js",
     "/style.css": "style.css",
+    "/manifest.webmanifest": "manifest.webmanifest",
+    "/sw.js": "sw.js",
+    "/icons/icon-192.png": "icons/icon-192.png",
+    "/icons/icon-512.png": "icons/icon-512.png",
 }
 
 
@@ -92,8 +96,11 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self._json(500, {"error": f"Static file missing: {name}"})
             return
-        ctype, _ = mimetypes.guess_type(name)
-        ctype = ctype or "text/plain"
+        if name.endswith(".webmanifest"):
+            ctype = "application/manifest+json"
+        else:
+            ctype, _ = mimetypes.guess_type(name)
+            ctype = ctype or "text/plain"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype += "; charset=utf-8"
         self._send(200, body, ctype)
